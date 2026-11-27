@@ -1228,7 +1228,7 @@ moves_loop:  // When in check, search starts here
 
         // Decrease reduction for PvNodes (*Scaler)
         if (ss->ttPv)
-            r -= 2357 + PvNode * 959 + (ttData.value > alpha) * 1114
+            r -= 2357 + PvNode * 959 + (is_valid(ttData.value) && ttData.value > alpha) * 1114
                + (ttData.depth >= depth) * (1136 + cutNode * 920);
 
         // Base reduction offset to compensate for other tweaks
