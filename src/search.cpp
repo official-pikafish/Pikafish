@@ -967,6 +967,10 @@ Value Search::Worker::search(
                 return nullValue;
             }
         }
+        // If the null move search only just failed low, a real move is likely
+        // to hold beta, so search the rest of the node one ply shallower.
+        else if (nullValue < beta && nullValue >= beta - 57 && depth >= 2)
+            depth--;
     }
 
     improving |= ss->staticEval >= beta;
