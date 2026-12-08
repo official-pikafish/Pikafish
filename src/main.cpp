@@ -21,7 +21,6 @@
 #include <utility>
 
 #include "misc.h"
-#include "position.h"
 #include "tune.h"
 #include "uci.h"
 

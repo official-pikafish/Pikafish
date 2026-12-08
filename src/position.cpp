@@ -37,7 +37,6 @@
 #include "misc.h"
 #include "movegen.h"
 #include "nnue/nnue_common.h"
-#include "nnue/nnue_architecture.h"
 #include "uci.h"
 
 using std::string;

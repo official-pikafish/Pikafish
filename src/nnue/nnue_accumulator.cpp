@@ -23,6 +23,7 @@
 #include <cassert>
 #include <new>
 #include <type_traits>  // IWYU pragma: keep
+#include <utility>
 
 #include "../bitboard.h"
 #include "../misc.h"
