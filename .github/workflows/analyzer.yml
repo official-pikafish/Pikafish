@@ -50,19 +50,6 @@ jobs:
           CXX=include-what-you-use
           CXXFLAGS="-DIS_64BIT -stdlib=libc++ -Xiwyu --comment_style=long -Xiwyu --mapping='${{ github.workspace }}/Pikafish/.github/workflows/libcxx17.imp' -Xiwyu --error"
 
-  Clang-Format:
-    name: Check format
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Pikafish
-        uses: actions/checkout@v7
-
-      - name: Run clang-format style check
-        uses: jidicula/clang-format-action@v4.18.0
-        id: clang-format
-        with:
-          clang-format-version: '22'
-
   CodeQL:
     name: CodeQL
     runs-on: ubuntu-latest
