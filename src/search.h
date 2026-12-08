@@ -116,6 +116,7 @@ struct Stack {
     PVMoves*                    pv;
     PieceToHistory*             continuationHistory;
     CorrectionHistory<PieceTo>* continuationCorrectionHistory;
+    CaptureHistoryEntry*        captureEntry;
     int                         ply;
     Move                        currentMove;
     Move                        excludedMove;
@@ -126,7 +127,6 @@ struct Stack {
     bool                        ttPv;
     bool                        ttHit;
     bool                        followPV;
-    bool                        captureToAttacked;
     int                         cutoffCnt;
     int                         reduction;
     int                         priorNMPFailHigh;

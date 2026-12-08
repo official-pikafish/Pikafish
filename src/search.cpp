@@ -29,7 +29,6 @@
 #include <string>
 #include <utility>
 
-#include "bitboard.h"
 #include "evaluate.h"
 #include "history.h"
 #include "misc.h"
@@ -614,7 +613,8 @@ void Search::Worker::do_move(
     prefetch(&(*(&ss - 3)->continuationCorrectionHistory)[pc][to]);
     prefetch(&(*(&ss - 5)->continuationCorrectionHistory)[pc][to]);
 
-    ss.captureToAttacked = capture && bool(pos.threats_by(ALL_PIECES) & to);
+    if (capture)
+        ss.captureEntry = &capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
 
     ++nodes;
 
@@ -628,7 +628,6 @@ void Search::Worker::do_move(
 
 void Search::Worker::do_null_move(Position& pos, Stack* const ss) {
     pos.do_null_move();
-    ss->captureToAttacked             = false;
     ss->currentMove                   = Move::null();
     ss->continuationHistory           = &continuationHistory[0][0][NO_PIECE][0];
     ss->continuationCorrectionHistory = &continuationCorrectionHistory[NO_PIECE][0];
@@ -1093,10 +1092,9 @@ moves_loop:  // When in check, search starts here
 
             if (capture || givesCheck)
             {
-                const bool  toAttacked    = bool(pos.threats_by(ALL_PIECES) & move.to_sq());
                 const Piece capturedPiece = pos.piece_on(move.to_sq());
                 const int   captHist =
-                  captureHistory[movedPiece][move.to_sq()][toAttacked][type_of(capturedPiece)];
+                  capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
 
                 // Futility pruning for captures
                 if (!givesCheck && lmrDepth < 19)
@@ -1262,11 +1260,7 @@ moves_loop:  // When in check, search starts here
 
             if (capture)
                 ss->statScore =
-                  (962 * int(PieceValue[pos.captured_piece()])
-                   + 128
-                       * captureHistory[movedPiece][move.to_sq()][ss->captureToAttacked]
-                                       [type_of(pos.captured_piece())])
-                  / 128;
+                  (962 * int(PieceValue[pos.captured_piece()]) + 128 * *ss->captureEntry) / 128;
             else
                 ss->statScore = (2044 * mainHistory[us][move.raw()]
                                  + 1142 * (*contHist[0])[movedPiece][move.to_sq()]
@@ -1531,11 +1525,7 @@ moves_loop:  // When in check, search starts here
     {
         assert(priorCapture);
 
-        Piece capturedPiece = pos.captured_piece();
-        assert(capturedPiece != NO_PIECE);
-        captureHistory[pos.piece_on(prevSq)][prevSq][(ss - 1)->captureToAttacked]
-                      [type_of(capturedPiece)]
-          << 990;
+        *(ss - 1)->captureEntry << 990;
     }
 
     if (PvNode)
@@ -1873,9 +1863,7 @@ void update_all_stats(const Position& pos,
                       Move            ttMove) {
 
     CapturePieceToHistory& captureHistory = workerThread.captureHistory;
-    Piece                  movedPiece     = pos.moved_piece(bestMove);
     const Bitboard         threats        = pos.threats_by(ALL_PIECES);
-    PieceType              capturedPiece;
 
     int bonus = std::min(161 * depth - 87, 1608) + 331 * (bestMove == ttMove)
               + 32 * (ss - 1)->statScore / 1024;
@@ -1900,10 +1888,7 @@ void update_all_stats(const Position& pos,
     else
     {
         // Increase stats for the best move in case it was a capture move
-        capturedPiece = type_of(pos.piece_on(bestMove.to_sq()));
-        captureHistory[movedPiece][bestMove.to_sq()][bool(threats & bestMove.to_sq())]
-                      [capturedPiece]
-          << bonus * 1469 / 1024;
+        capture_entry(captureHistory, pos, bestMove, threats) << bonus * 1469 / 1024;
     }
 
     // Extra penalty for a quiet early move that was not a TT move in
@@ -1913,12 +1898,7 @@ void update_all_stats(const Position& pos,
 
     // Decrease stats for all non-best capture moves
     for (const Move move : capturesSearched)
-    {
-        movedPiece    = pos.moved_piece(move);
-        capturedPiece = type_of(pos.piece_on(move.to_sq()));
-        captureHistory[movedPiece][move.to_sq()][bool(threats & move.to_sq())][capturedPiece]
-          << -malus * 1467 / 1024;
-    }
+        capture_entry(captureHistory, pos, move, threats) << -malus * 1467 / 1024;
 }
 
 
