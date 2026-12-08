@@ -257,6 +257,9 @@ class K6H4 {
     // Get king bucket and mirror
     static std::pair<int, bool> make_king_bucket(Color perspective, const Position& pos);
 
+    // Get king bucket from king square alone
+    static constexpr int king_bucket(Square ksq) { return KingBuckets[ksq][SQ_A0][0].first; }
+
     // Index of a feature within its block for a given king position and another piece
     // on some square
     static IndexType make_index(Color perspective, Square s, Piece pc, int bucket, bool mirror);
