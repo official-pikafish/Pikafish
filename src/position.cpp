@@ -670,6 +670,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
             st->minorPieceKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
     }
 
+    // Switch side before prefetching to get correct history entries
+    sideToMove = ~sideToMove;
+
     if (history)
     {
         prefetch(&history->pawn_entry(*this)[pc][to]);
@@ -693,8 +696,6 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // Calculate checkers bitboard (if move gives check)
     st->checkersBB = givesCheck ? checkers_to(us, king_square(them)) : Bitboard(0);
     assert(givesCheck == bool(checkers_to(us, king_square(them))));
-
-    sideToMove = ~sideToMove;
 
     // Update king attacks used for fast check detection
     set_extra_bitboards();
