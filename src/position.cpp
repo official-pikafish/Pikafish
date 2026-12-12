@@ -38,6 +38,7 @@
 #include "movegen.h"
 #include "nnue/nnue_common.h"
 #include "uci.h"
+#include "zobrist.h"
 
 using std::string;
 
@@ -47,30 +48,6 @@ using namespace Attacks;
 
 namespace Zobrist {
 
-// constexpr-generated Zobrist constants
-struct Keys {
-    Key psq[PIECE_NB][SQUARE_NB];
-};
-
-constexpr Keys generate_keys() {
-    Keys k{};
-    u64  s    = 1070372;
-    auto next = [&s] {
-        s ^= s >> 12;
-        s ^= (s << 25) & 0xFFFFFFFFFFFFFFFFULL;
-        s ^= s >> 27;
-        return Key((s * 2685821657736338717ULL) & 0xFFFFFFFFFFFFFFFFULL);
-    };
-    for (Piece pc : {W_ROOK, W_ADVISOR, W_CANNON, W_PAWN, W_KNIGHT, W_BISHOP, W_KING, B_ROOK,
-                     B_ADVISOR, B_CANNON, B_PAWN, B_KNIGHT, B_BISHOP, B_KING})
-        for (Square sq = SQ_A0; sq <= SQ_I9; ++sq)
-            k.psq[pc][sq] = next() << 1;
-    return k;
-}
-
-constexpr Keys keys = generate_keys();
-
-constexpr auto& psq = keys.psq;
 // The least significant bit of keys is used to store the side to move.
 constexpr Key side = 1ULL;
 
