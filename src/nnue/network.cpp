@@ -20,7 +20,6 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <optional>
@@ -53,14 +52,6 @@ bool read_parameters(std::istream& stream, T& reference) {
     return reference.read_parameters(stream);
 }
 
-// Write evaluation function parameters
-template<typename T>
-bool write_parameters(std::ostream& stream, const T& reference) {
-
-    write_little_endian<u32>(stream, T::get_hash_value());
-    return reference.write_parameters(stream);
-}
-
 }  // namespace Detail
 
 void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFile& evalFile) {
@@ -77,35 +68,6 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
     for (const auto& directory : dirs)
         if (evalFile.current != evalfilePath)
             load_external(directory, evalfilePath, evalFile);
-}
-
-bool Network::save(const EvalFile& evalFile, const std::optional<fs::path>& filename) const {
-    if (!evalFile.current.has_value())
-    {
-        sync_cout << "Failed to export a net. No network file is currently loaded. "
-                     "Please load a network file first."
-                  << sync_endl;
-        return false;
-    }
-
-    if (!filename.has_value() && evalFile.current != evalFile.defaultName)
-    {
-        sync_cout << "Failed to export a net. A non-embedded net can only be "
-                     "saved if the filename is specified"
-                  << sync_endl;
-        return false;
-    }
-
-    fs::path      actualFilename = filename.value_or(evalFile.defaultName);
-    std::ofstream stream(actualFilename, std::ios_base::binary);
-
-    bool saved = save(stream, evalFile.netDescription);
-
-    sync_cout << (saved ? "Network saved successfully to " + actualFilename.string()
-                        : "Failed to export a net")
-              << sync_endl;
-
-    return saved;
 }
 
 int Network::layer_stack(const Position& pos) const {
@@ -246,11 +208,6 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 void Network::initialize() { initialized = true; }
 
 
-bool Network::save(std::ostream& stream, const std::string& netDescription) const {
-    return write_parameters(stream, netDescription);
-}
-
-
 std::optional<std::string> Network::load(std::istream& stream) {
     initialize();
     std::string description;
@@ -300,16 +257,6 @@ bool Network::read_header(std::istream& stream, u32* hashValue, std::string* des
 }
 
 
-// Write network header
-bool Network::write_header(std::ostream& stream, u32 hashValue, const std::string& desc) const {
-    write_little_endian<u32>(stream, Version);
-    write_little_endian<u32>(stream, hashValue);
-    write_little_endian<u32>(stream, u32(desc.size()));
-    stream.write(&desc[0], desc.size());
-    return !stream.fail();
-}
-
-
 bool Network::read_parameters(std::istream& stream, std::string& netDescription) {
     u32 hashValue;
     if (!read_header(stream, &hashValue, &netDescription))
@@ -346,25 +293,6 @@ bool Network::read_parameters(std::istream& stream, std::string& netDescription)
             return false;
     }
     return stream && stream.peek() == std::ios::traits_type::eof();
-}
-
-
-bool Network::write_parameters(std::ostream& stream, const std::string& netDescription) const {
-    if (!write_header(stream, Network::hash, netDescription))
-        return false;
-    write_little_endian<u32>(stream, LayerStackTableHash);
-    write_little_endian<u32>(stream, RawLayerStacks);
-    write_little_endian<u32>(stream, storedLayerStacks);
-    for (const u16 f : layerStackFallback)
-        write_little_endian<u16>(stream, f);
-    if (!Detail::write_parameters(stream, featureTransformer))
-        return false;
-    for (usize i = 0; i < storedLayerStacks; ++i)
-    {
-        if (!Detail::write_parameters(stream, network[i]))
-            return false;
-    }
-    return bool(stream);
 }
 
 }  // namespace Stockfish::Eval::NNUE

@@ -265,11 +265,6 @@ void Engine::load_network(const std::filesystem::path& file) {
     threads.ensure_network_replicated();
 }
 
-void Engine::save_network(const std::optional<std::filesystem::path>& file) {
-    network.modify_and_replicate(
-      [&file, this](NN::Network& network_) { network_.save(networkFile, file); });
-}
-
 // utility functions
 
 void Engine::trace_eval() const {
