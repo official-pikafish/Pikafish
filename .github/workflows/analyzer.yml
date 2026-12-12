@@ -7,7 +7,8 @@ on:
 jobs:
   IWYU:
     name: Check includes
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container: ghcr.io/official-stockfish/compiler-images:iwyu-17
     defaults:
       run:
         working-directory: Pikafish/src
@@ -18,28 +19,6 @@ jobs:
         with:
           path: Pikafish
 
-      - name: Checkout include-what-you-use
-        uses: actions/checkout@v7
-        with:
-          repository: include-what-you-use/include-what-you-use
-          ref: f25caa280dc3277c4086ec345ad279a2463fea0f
-          path: include-what-you-use
-          persist-credentials: false
-
-      - name: Download required linux packages
-        run: |
-          sudo add-apt-repository 'deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-17 main'
-          wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
-          sudo apt update
-          sudo apt install -y libclang-17-dev clang-17 libc++-17-dev
-
-      - name: Set up include-what-you-use
-        run: |
-          mkdir build && cd build
-          cmake -G "Unix Makefiles" -DCMAKE_PREFIX_PATH="/usr/lib/llvm-17" ..
-          sudo make install
-        working-directory: include-what-you-use
-
       - name: Check include-what-you-use
         run: include-what-you-use --version
 
@@ -48,7 +27,7 @@ jobs:
           make analyze
           COMP=clang
           CXX=include-what-you-use
-          CXXFLAGS="-DIS_64BIT -stdlib=libc++ -Xiwyu --comment_style=long -Xiwyu --mapping='${{ github.workspace }}/Pikafish/.github/workflows/libcxx17.imp' -Xiwyu --error"
+          CXXFLAGS="-DIS_64BIT -stdlib=libc++ -Xiwyu --comment_style=long -Xiwyu --mapping='../.github/workflows/libcxx17.imp' -Xiwyu --error"
 
   CodeQL:
     name: CodeQL
