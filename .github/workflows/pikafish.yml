@@ -50,7 +50,7 @@ jobs:
 
       - name: Compile universal build
         run: |
-          make -j4 build EXE=$EXE
+          make -j$(nproc) build EXE=$EXE
           make strip EXE=$EXE
           cp $EXE ../
 
@@ -77,7 +77,7 @@ jobs:
 
       - name: Compile universal build
         run: |
-          make -j3 macos-lipo EXE=$EXE
+          make -j$(sysctl -n hw.logicalcpu) macos-lipo EXE=$EXE
           make strip EXE=$EXE
           cp $EXE ../
 
@@ -117,7 +117,7 @@ jobs:
       - name: Compile universal build
         run: |
           export PATH=${{ env.ANDROID_NDK_BIN }}:$PATH
-          make -j4 build EXE=$EXE
+          make -j$(nproc) build EXE=$EXE
           make strip EXE=$EXE
           cp $EXE ../
 

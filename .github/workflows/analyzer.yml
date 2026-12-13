@@ -53,7 +53,7 @@ jobs:
 
       - name: Build
         working-directory: src
-        run: make -j4 build
+        run: make -j$(nproc) build
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
