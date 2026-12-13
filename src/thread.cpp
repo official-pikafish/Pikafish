@@ -149,7 +149,7 @@ Search::SearchManager* ThreadPool::main_manager() { return main_thread()->worker
 
 u64 ThreadPool::nodes_searched() const { return accumulate(&Search::Worker::nodes); }
 
-static usize next_power_of_two(u64 count) { return count > 1 ? (2ULL << msb(count - 1)) : 1; }
+static usize next_power_of_two(u64 count) { return count > 1 ? 2ULL << msb(count - 1) : 1; }
 
 // Creates/destroys threads to match the requested number.
 // Created and launched threads will immediately go to sleep in idle_loop.

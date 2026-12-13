@@ -167,7 +167,7 @@ std::optional<PositionSetError> Position::set(const string& fenStr) {
 
         if (isdigit(token))
         {
-            const int diff = (token - '0');
+            const int diff = token - '0';
             if (diff < 1)
                 return PositionSetError("Invalid FEN. Invalid number of squares to skip.");
 
@@ -244,7 +244,7 @@ std::optional<PositionSetError> Position::set(const string& fenStr) {
     if (token != 'w' && token != 'b')
         return PositionSetError(std::string("Invalid FEN. Invalid side to move: ")
                                 + std::string(1, token));
-    sideToMove = (token == 'w' ? WHITE : BLACK);
+    sideToMove = token == 'w' ? WHITE : BLACK;
     if (!(ss >> token) || !isspace(token) || ss.eof())
         return PositionSetError("Invalid FEN. Expected whitespace after side to move.");
 
