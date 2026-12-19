@@ -715,8 +715,10 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     target_state.computed[BLACK] = true;
 }
 
+template<usize N>
 Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
-                            const std::array<Piece, SQUARE_NB>& newPieces) {
+                            const std::array<Piece, N>&         newPieces) {
+    static_assert(N >= SQUARE_NB);
 #if defined(USE_AVX2)
     static_assert(sizeof(Piece) == 1);
     Bitboard sameBB = 0;
@@ -834,12 +836,13 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
 
 // Append the PSQ feature indices that differ between two piece arrays, given
 // the bitboards of the pieces present before and after the change.
+template<usize N>
 sf_always_inline void append_changed_psq_indices(Color                               perspective,
                                                  int                                 bucket,
                                                  bool                                mirror,
                                                  const std::array<Piece, SQUARE_NB>& oldPieces,
                                                  Bitboard                            oldBB,
-                                                 const std::array<Piece, SQUARE_NB>& newPieces,
+                                                 const std::array<Piece, N>&         newPieces,
                                                  Bitboard                            newBB,
                                                  PSQFeatureSet::IndexList&           removed,
                                                  PSQFeatureSet::IndexList&           added) {
@@ -886,7 +889,7 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                pos.piece_array(), pos.pieces(), removed, added);
 
     entry.pieceBB = pos.pieces();
-    entry.pieces  = pos.piece_array();
+    std::copy_n(pos.piece_array().data(), SQUARE_NB, entry.pieces.data());
 
     ThreatFeatureSet::IndexList active;
     ThreatFeatureSet::append_active_indices(perspective, pos, active);

@@ -1,0 +1,381 @@
+/*
+  Stockfish, a UCI chess playing engine derived from Glaurung 2.1
+  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
+
+  Stockfish is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  Stockfish is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#ifndef GEOMETRY_H_INCLUDED
+#define GEOMETRY_H_INCLUDED
+
+#include <array>
+#include <tuple>
+
+#ifdef USE_AVX512ICL
+    #include <immintrin.h>
+#endif
+
+#include "nnue/features/full_threats.h"
+#include "types.h"
+
+namespace Stockfish {
+namespace Geometry {
+
+// Xiangqi 64-byte rayspace uses 4 x 16-byte lanes (N, E, S, W):
+//   byte  0..8 : orthogonal ray distance 1..9 (byte 8 is SQ_NONE for E/W)
+//   byte  9    : diagonal distance 1 (NE, SE, SW, NW)
+//   byte 10    : diagonal distance 2 (2NE, 2SE, 2SW, 2NW)
+//   byte 11..12: 2 knight squares sharing byte 0 as outgoing leg
+//   byte 13..15: unused (SQ_NONE -> reads board[SQ_NONE] == NO_PIECE)
+// Opposite orthogonal and diagonal lanes are strictly 32 bytes apart.
+constexpr u64 ORTH_MASK  = 0x01FF'01FF'01FF'01FFULL;
+constexpr u64 ORTH1_MASK = 0x0001'0001'0001'0001ULL;
+constexpr u64 DIAG1_MASK = 0x0200'0200'0200'0200ULL;
+constexpr u64 LANE_ONE   = 0x0001'0001'0001'0001ULL;
+
+constexpr bool in_palace(Color c, Square s) {
+    return file_of(s) >= FILE_D && file_of(s) <= FILE_F
+        && (c == WHITE ? rank_of(s) <= RANK_2 : rank_of(s) >= RANK_7);
+}
+
+constexpr bool in_same_palace(Square s1, Square s2) {
+    return (in_palace(WHITE, s1) && in_palace(WHITE, s2))
+        || (in_palace(BLACK, s1) && in_palace(BLACK, s2));
+}
+
+constexpr bool same_half(Square s1, Square s2) {
+    return (rank_of(s1) <= RANK_4) == (rank_of(s2) <= RANK_4);
+}
+
+alignas(64) inline constexpr auto Permutations = []() constexpr {
+    // {dr, df}; {0, 0} marks an unused slot (always maps to SQ_NONE)
+    // clang-format off
+    constexpr std::array<std::tuple<i8, i8>, 64> offsets{{
+      // Lane 0: N + NE + N-leg knights
+      {1, 0},  {2, 0},  {3, 0},  {4, 0},  {5, 0},   {6, 0},  {7, 0}, {8, 0},
+      {9, 0},  {1, 1},  {2, 2},  {2, -1}, {2, 1},   {0, 0},  {0, 0}, {0, 0},
+      // Lane 1: E + SE + E-leg knights
+      {0, 1},  {0, 2},  {0, 3},  {0, 4},  {0, 5},   {0, 6},  {0, 7}, {0, 8},
+      {0, 0},  {-1, 1}, {-2, 2}, {1, 2},  {-1, 2},  {0, 0},  {0, 0}, {0, 0},
+      // Lane 2: S + SW + S-leg knights
+      {-1, 0}, {-2, 0}, {-3, 0}, {-4, 0}, {-5, 0},  {-6, 0}, {-7, 0}, {-8, 0},
+      {-9, 0}, {-1, -1}, {-2, -2}, {-2, 1}, {-2, -1}, {0, 0}, {0, 0}, {0, 0},
+      // Lane 3: W + NW + W-leg knights
+      {0, -1}, {0, -2}, {0, -3}, {0, -4}, {0, -5},  {0, -6}, {0, -7}, {0, -8},
+      {0, 0},  {1, -1}, {2, -2}, {-1, -2}, {1, -2}, {0, 0},  {0, 0}, {0, 0},
+    }};
+    // clang-format on
+
+    std::array<std::array<Square, 64>, SQUARE_NB> permutations{};
+    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    {
+        const Square s = static_cast<Square>(focus);
+        for (int i = 0; i < 64; ++i)
+        {
+            const int dr = std::get<0>(offsets[i]);
+            const int df = std::get<1>(offsets[i]);
+            if (dr == 0 && df == 0)
+            {
+                permutations[s][i] = SQ_NONE;
+                continue;
+            }
+            const int r        = static_cast<int>(rank_of(s)) + dr;
+            const int f        = static_cast<int>(file_of(s)) + df;
+            permutations[s][i] = (r < 0 || r >= RANK_NB || f < 0 || f >= FILE_NB)
+                                 ? SQ_NONE
+                                 : make_square(static_cast<File>(f), static_cast<Rank>(r));
+        }
+    }
+    return permutations;
+}();
+
+enum PieceBit : u8 {
+    PBIT_NONE       = 0,
+    PBIT_WHITE_PAWN = 0b00000001,
+    PBIT_BLACK_PAWN = 0b00000010,
+    PBIT_ROOK       = 0b00000100,
+    PBIT_CANNON     = 0b00001000,
+    PBIT_KNIGHT     = 0b00010000,
+    PBIT_BISHOP     = 0b00100000,
+    PBIT_ADVISOR    = 0b01000000,
+    PBIT_KING       = 0b10000000,
+};
+
+constexpr PieceBit operator|(PieceBit a, PieceBit b) {
+    return static_cast<PieceBit>(static_cast<u8>(a) | static_cast<u8>(b));
+}
+
+constexpr PieceBit& operator|=(PieceBit& a, PieceBit b) { return a = a | b; }
+
+alignas(16) inline constexpr auto PieceToPieceBit = []() constexpr {
+    std::array<PieceBit, 16> lut{};
+    lut[W_ROOK]    = PBIT_ROOK;
+    lut[B_ROOK]    = PBIT_ROOK;
+    lut[W_ADVISOR] = PBIT_ADVISOR;
+    lut[B_ADVISOR] = PBIT_ADVISOR;
+    lut[W_CANNON]  = PBIT_CANNON;
+    lut[B_CANNON]  = PBIT_CANNON;
+    lut[W_PAWN]    = PBIT_WHITE_PAWN;
+    lut[B_PAWN]    = PBIT_BLACK_PAWN;
+    lut[W_KNIGHT]  = PBIT_KNIGHT;
+    lut[B_KNIGHT]  = PBIT_KNIGHT;
+    lut[W_BISHOP]  = PBIT_BISHOP;
+    lut[B_BISHOP]  = PBIT_BISHOP;
+    lut[W_KING]    = PBIT_KING;
+    lut[B_KING]    = PBIT_KING;
+    return lut;
+}();
+
+// Incoming piece-type mask per focus square (excluding CANNON, which attacks from `second`).
+alignas(64) inline constexpr auto IncomingThreatsMask = []() constexpr {
+    std::array<std::array<PieceBit, 64>, SQUARE_NB> masks{};
+    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    {
+        const Square s = static_cast<Square>(focus);
+        for (int i = 0; i < 64; ++i)
+        {
+            const Square sq = Permutations[s][i];
+            if (sq == SQ_NONE)
+                continue;
+
+            const int lane = i / 16;
+            const int pos  = i % 16;
+            PieceBit  m    = PBIT_NONE;
+
+            if (pos == 0)
+            {
+                m |= PBIT_ROOK;
+                if (in_same_palace(s, sq))
+                    m |= PBIT_KING;
+                if (lane == 2)  // s + SOUTH: white pawn attacks north
+                    m |= PBIT_WHITE_PAWN;
+                else if (lane == 0)  // s + NORTH: black pawn attacks south
+                    m |= PBIT_BLACK_PAWN;
+                else  // s + EAST / WEST: crossed-river pawn attacks sideways
+                    m |= (rank_of(s) >= RANK_5 ? PBIT_WHITE_PAWN : PBIT_BLACK_PAWN);
+            }
+            else if (pos <= 8)
+                m |= PBIT_ROOK;
+            else if (pos == 9)
+            {
+                if (in_same_palace(s, sq))
+                    m |= PBIT_ADVISOR;
+            }
+            else if (pos == 10)
+            {
+                if (same_half(s, sq))
+                    m |= PBIT_BISHOP;
+            }
+            else if (pos == 11 || pos == 12)
+                m |= PBIT_KNIGHT;
+
+            masks[s][i] = m;
+        }
+    }
+    return masks;
+}();
+
+// Outgoing target slot mask per (piece, focus square), before occupancy/leg/eye gating.
+inline constexpr auto OutgoingThreatsMask = []() constexpr {
+    std::array<std::array<u64, SQUARE_NB>, PIECE_NB> masks{};
+    constexpr u64                                    KNIGHT_SLOTS = 0x1800'1800'1800'1800ULL;
+
+    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    {
+        const Square s = static_cast<Square>(focus);
+
+        masks[W_ROOK][s] = masks[B_ROOK][s] = ORTH_MASK;
+        masks[W_CANNON][s] = masks[B_CANNON][s] = ORTH_MASK;
+        masks[W_KNIGHT][s] = masks[B_KNIGHT][s] = KNIGHT_SLOTS;
+
+        masks[W_PAWN][s] =
+          (1ULL << 0) | (rank_of(s) >= RANK_5 ? ((1ULL << 16) | (1ULL << 48)) : 0ULL);
+        masks[B_PAWN][s] =
+          (1ULL << 32) | (rank_of(s) <= RANK_4 ? ((1ULL << 16) | (1ULL << 48)) : 0ULL);
+
+        u64 kingMask    = 0;
+        u64 advisorMask = 0;
+        u64 bishopMask  = 0;
+        for (int d = 0; d < 4; ++d)
+        {
+            const Square orth1 = Permutations[s][d * 16 + 0];
+            if (orth1 != SQ_NONE && in_same_palace(s, orth1))
+                kingMask |= 1ULL << (d * 16 + 0);
+
+            const Square diag1 = Permutations[s][d * 16 + 9];
+            if (diag1 != SQ_NONE && in_same_palace(s, diag1))
+                advisorMask |= 1ULL << (d * 16 + 9);
+
+            const Square diag2 = Permutations[s][d * 16 + 10];
+            if (diag2 != SQ_NONE && same_half(s, diag2))
+                bishopMask |= 1ULL << (d * 16 + 10);
+        }
+
+        masks[W_KING][s] = masks[B_KING][s] = kingMask;
+        masks[W_ADVISOR][s] = masks[B_ADVISOR][s] = advisorMask;
+        masks[W_BISHOP][s] = masks[B_BISHOP][s] = bishopMask;
+    }
+    return masks;
+}();
+
+// Valid bishop-eye discovery lanes per focus square: bit d*16+9 is set iff both
+// diag1(d) and opposite diag1(d^2) are on-board and on the same half of the board.
+inline constexpr auto BishopDiscMask = []() constexpr {
+    std::array<u64, SQUARE_NB> masks{};
+    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    {
+        const Square s = static_cast<Square>(focus);
+        u64          m = 0;
+        for (int d = 0; d < 4; ++d)
+        {
+            const Square sq1 = Permutations[s][d * 16 + 9];
+            const Square sq2 = Permutations[s][((d + 2) & 3) * 16 + 9];
+            if (sq1 != SQ_NONE && sq2 != SQ_NONE && same_half(sq1, sq2))
+                m |= 1ULL << (d * 16 + 9);
+        }
+        masks[s] = m;
+    }
+    return masks;
+}();
+
+// Valid (attacker, attacked) pairs active in at least one NNUE perspective:
+// keep if valid for WHITE perspective (a, b) or BLACK perspective (~a, ~b).
+inline constexpr auto KeepPairs = []() constexpr {
+    const auto& valid = Eval::NNUE::Features::FullThreats::ValidPairs;
+    std::array<std::array<bool, PIECE_NB>, PIECE_NB> keep{};
+    for (int a = 1; a < PIECE_NB; ++a)
+        for (int b = 1; b < PIECE_NB; ++b)
+            if (a != 8 && b != 8)
+                keep[a][b] = valid[a][b] || valid[a ^ 8][b ^ 8];
+    return keep;
+}();
+
+// 16-byte shuffle LUTs (0xFF = keep, 0x00 = drop) for direct vpshufb on `pieces`.
+alignas(16) inline constexpr auto OutgoingKeepLut = []() constexpr {
+    std::array<std::array<u8, 16>, PIECE_NB> lut{};
+    for (int a = 0; a < PIECE_NB; ++a)
+        for (int b = 0; b < 16; ++b)
+            lut[a][b] = KeepPairs[a][b] ? 0xFF : 0x00;
+    return lut;
+}();
+
+alignas(16) inline constexpr auto IncomingKeepLut = []() constexpr {
+    std::array<std::array<u8, 16>, PIECE_NB> lut{};
+    for (int victim = 0; victim < PIECE_NB; ++victim)
+        for (int attacker = 0; attacker < 16; ++attacker)
+            lut[victim][attacker] = KeepPairs[attacker][victim] ? 0xFF : 0x00;
+    return lut;
+}();
+
+inline u64 rotl64(u64 x, int k) { return (x << k) | (x >> (64 - k)); }
+inline u64 rotr64(u64 x, int k) { return (x >> k) | (x << (64 - k)); }
+
+inline u64 ray_flip(u64 br) { return (br << 32) | (br >> 32); }
+
+// Fills bits 0..14 of each 16-bit lane if any bit in bits 0..14 of that lane is set.
+// Bit 15 of every lane must be 0.
+inline u64 ray_fill16(u64 br) {
+    br = (br + 0x7FFF'7FFF'7FFF'7FFFULL) & 0x8000'8000'8000'8000ULL;
+    return br - (br >> 15);
+}
+
+// Finds the lowest set bit in bits 0..8 of each 16-bit lane simultaneously.
+// Uses bit 9 (DIAG1_MASK) as a borrow guard so lanes cannot borrow across boundaries.
+inline u64 find_first(u64 occ_orth) {
+    const u64 o = occ_orth | DIAG1_MASK;
+    return (o ^ (o - LANE_ONE)) & occ_orth;
+}
+
+#ifdef USE_AVX512ICL
+
+inline __m512i rayspace_permutation_for(Square s) {
+    return _mm512_loadu_si512(Permutations[s].data());
+}
+
+inline __m512i permute_board(__m512i squares, __m512i board_lo, __m512i board_hi) {
+    return _mm512_permutex2var_epi8(board_lo, squares, board_hi);
+}
+
+inline __m512i permute_board(__m512i squares, const std::array<Piece, 128>& board) {
+    const __m512i board_lo = _mm512_loadu_si512(board.data());
+    const __m512i board_hi = _mm512_loadu_si512(board.data() + 64);
+    return permute_board(squares, board_lo, board_hi);
+}
+
+inline __m512i convert_pieces_to_pbit(__m512i pieces) {
+    const __m512i lut = _mm512_broadcast_i32x4(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(PieceToPieceBit.data())));
+    return _mm512_shuffle_epi8(lut, pieces);
+}
+
+inline u64 non_zero(__m512i v) { return _mm512_test_epi8_mask(v, v); }
+
+inline u64 test_pbit(__m512i pbit, PieceBit bit) {
+    return _mm512_test_epi8_mask(pbit, _mm512_set1_epi8(static_cast<char>(bit)));
+}
+
+inline u64 outgoing_keep_mask(Piece pc, __m512i pieces) {
+    const __m512i lut = _mm512_broadcast_i32x4(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(OutgoingKeepLut[pc].data())));
+    return _mm512_movepi8_mask(_mm512_shuffle_epi8(lut, pieces));
+}
+
+inline u64 incoming_keep_mask(Piece pc, __m512i pieces) {
+    const __m512i lut = _mm512_broadcast_i32x4(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(IncomingKeepLut[pc].data())));
+    return _mm512_movepi8_mask(_mm512_shuffle_epi8(lut, pieces));
+}
+
+// Returns a mask covering both orthogonal rays along the axis containing `other`
+// (or 0 if `other` does not lie on an orthogonal ray of the focus square).
+inline u64 orthogonal_axis_mask(__m512i squares, Square other) {
+    const u64 hit =
+      _mm512_cmpeq_epi8_mask(squares, _mm512_set1_epi8(static_cast<char>(other))) & ORTH_MASK;
+    const u64 fill = ray_fill16(hit);
+    return fill | ray_flip(fill);
+}
+
+inline __m512i flip_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); }
+inline __m512i rot16_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b00111001); }
+
+inline u64 outgoing_threats(
+  Piece pc, Square s, __m512i pieces, u64 occupied, u64 first, u64 second, u64 diag1_empty) {
+    const u64 orth1_empty = (~occupied) & ORTH1_MASK;
+    const u64 base = (type_of(pc) == CANNON ? second : first) | DIAG1_MASK | (diag1_empty << 1)
+                   | (orth1_empty * 0x1800ULL);
+    return OutgoingThreatsMask[pc][s] & base & occupied & outgoing_keep_mask(pc, pieces);
+}
+
+inline u64 incoming_threats(Piece   pc,
+                            Square  s,
+                            __m512i pieces,
+                            __m512i pbit,
+                            u64     first,
+                            u64     second,
+                            u64     diag1_empty,
+                            u64     is_cannon) {
+    const u64 non_cannon_reachable =
+      first | DIAG1_MASK | (diag1_empty << 1) | (diag1_empty << 3) | rotl64(diag1_empty, 18);
+    const __m512i in_mask       = _mm512_loadu_si512(IncomingThreatsMask[s].data());
+    const u64     non_cannon_in = _mm512_test_epi8_mask(pbit, in_mask) & non_cannon_reachable;
+    const u64     cannon_in     = second & is_cannon;
+    return (non_cannon_in | cannon_in) & incoming_keep_mask(pc, pieces);
+}
+
+#endif  // USE_AVX512ICL
+
+}  // namespace Geometry
+}  // namespace Stockfish
+
+#endif  // #ifndef GEOMETRY_H_INCLUDED
