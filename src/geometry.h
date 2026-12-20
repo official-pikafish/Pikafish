@@ -348,7 +348,9 @@ inline u64 ray_fill16(u64 br) {
 // Uses bit 9 (DIAG1_MASK) as a borrow guard so lanes cannot borrow across boundaries.
 inline u64 find_first(u64 occ_orth) {
     const u64 o = occ_orth | DIAG1_MASK;
-    return (o ^ (o - LANE_ONE)) & occ_orth;
+    // Every occupied bit is set in o, so only bits cleared by the
+    // subtraction can survive. This lets the mask use AND-NOT directly.
+    return occ_orth & ~(o - LANE_ONE);
 }
 
 #ifdef USE_AVX512ICL
