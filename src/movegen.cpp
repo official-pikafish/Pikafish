@@ -24,6 +24,11 @@
 #include "bitboard.h"
 #include "position.h"
 
+#ifdef USE_AVX512ICL
+    #include <immintrin.h>
+    #include "geometry.h"
+#endif
+
 namespace Stockfish {
 
 using namespace Attacks;
@@ -73,6 +78,71 @@ Move* generate_moves(const Position& pos,
                      Bitboard        safeTarget) {
 
     static_assert(Pt != KING, "Unsupported piece type in generate_moves()");
+
+#ifdef USE_AVX512ICL
+    if constexpr (Pt == ROOK || Pt == CANNON)
+    {
+        using namespace Geometry;
+
+        Bitboard bb = pos.pieces(us, Pt);
+        if (!bb)
+            return moveList;
+
+        const auto&   board       = pos.piece_array();
+        const __m512i board_lo    = _mm512_loadu_si512(board.data());
+        const __m512i board_hi    = _mm512_loadu_si512(board.data() + 64);
+        const __m512i colorBit    = _mm512_set1_epi8(8);
+        const bool    hasSafeMask = Type == EVASIONS || (Type == QUIETS && safeTarget != target);
+
+        while (bb)
+        {
+            const Square  from    = pop_lsb(bb);
+            const __m512i squares = rayspace_permutation_for(from);
+            const __m512i pieces  = permute_board(squares, board_lo, board_hi);
+            const u64     occ     = non_zero(pieces) & ORTH_MASK;
+
+            u64 mask = 0;
+            if constexpr (Type != QUIETS)
+            {
+                const u64 first = find_first(occ);
+                const u64 cand  = Pt == ROOK ? first : find_first(occ ^ first);
+                const u64 enemy = us == WHITE ? _mm512_test_epi8_mask(pieces, colorBit)
+                                              : _mm512_testn_epi8_mask(pieces, colorBit);
+                mask |= cand & enemy;
+            }
+            if constexpr (Type != CAPTURES)
+            {
+                const u64 o = occ | OrthSentinel[from];
+                mask |= (o - LANE_ONE) & ~o;
+            }
+
+            if (!mask)
+                continue;
+
+            if (constrained & from)
+            {
+                const Bitboard occupied = pos.pieces() ^ from;
+                const Bitboard legal    = legal_targets<Type>(
+                  pos, occupied, pos.checkers_to(~us, pos.king_square(us), occupied), target);
+                if (!legal)
+                    continue;
+                const u64 lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
+                mask &= ray_bitboard_mask(squares, lt64, legal);
+            }
+            else if (hasSafeMask)
+            {
+                if (!safeTarget)
+                    continue;
+                const u64 lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
+                mask &= ray_bitboard_mask(squares, lt64, safeTarget);
+            }
+
+            moveList = emit_orth_moves(moveList, from, squares, mask);
+        }
+
+        return moveList;
+    }
+#endif
 
     Bitboard bb = pos.pieces(us, Pt);
 

@@ -102,6 +102,59 @@ alignas(64) inline constexpr auto Permutations = []() constexpr {
     return permutations;
 }();
 
+// Sentinel bit at the first out-of-board slot (pos 0..9) of each orthogonal lane,
+// so `(occ | OrthSentinel[s]) - LANE_ONE` yields all empty squares up to the first
+// blocker or board edge on all 4 rays simultaneously without cross-lane borrows.
+alignas(64) inline constexpr auto OrthSentinel = []() constexpr {
+    std::array<u64, SQUARE_NB> sentinels{};
+    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    {
+        const Square s = static_cast<Square>(focus);
+        u64          m = 0;
+        for (int lane = 0; lane < 4; ++lane)
+        {
+            int pos = 0;
+            while (pos < 9 && Permutations[s][lane * 16 + pos] != SQ_NONE)
+                ++pos;
+            m |= 1ULL << (lane * 16 + pos);
+        }
+        sentinels[s] = m;
+    }
+    return sentinels;
+}();
+
+// Byte permutation that maps the 34 orthogonal rayspace slots from (N, E, S, W)
+// into strictly ascending Square order (S_rev, W_rev, E, N). Remaining 30 bytes map
+// to unused slot 15 (always SQ_NONE with selection bit 7 == 0).
+alignas(64) inline constexpr std::array<u8, 64> AscOrthPerm = {
+  // S (reversed: dr = -9..-1), W (reversed: df = -8..-1)
+  40, 39, 38, 37, 36, 35, 34, 33, 32, 55, 54, 53, 52, 51, 50, 49, 48,
+  // E (df = +1..+8), N (dr = +1..+9)
+  16, 17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4, 5, 6, 7, 8,
+  // Unused tail -> slot 15 (SQ_NONE)
+  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+  15, 15, 15, 15, 15, 15};
+
+static_assert(
+  []() constexpr {
+      for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+      {
+          int prev = -1;
+          for (int i = 0; i < 34; ++i)
+          {
+              const Square sq = Permutations[focus][AscOrthPerm[i]];
+              if (sq != SQ_NONE)
+              {
+                  if (static_cast<int>(sq) <= prev)
+                      return false;
+                  prev = static_cast<int>(sq);
+              }
+          }
+      }
+      return true;
+  }(),
+  "AscOrthPerm must order all valid orthogonal squares strictly ascending");
+
 enum PieceBit : u8 {
     PBIT_NONE       = 0,
     PBIT_WHITE_PAWN = 0b00000001,
@@ -408,6 +461,29 @@ inline u64 incoming_threats(Piece   pc,
     const u64     non_cannon_in = _mm512_test_epi8_mask(pbit, in_mask) & non_cannon_reachable;
     const u64     cannon_in     = second & is_cannon;
     return (non_cannon_in | cannon_in) & incoming_keep_mask(pc, pieces);
+}
+
+// Packs all selected orthogonal destination squares in `mask` into Move(from, to)
+// entries in strictly ascending Square order (matching scalar pop_lsb order).
+inline Move* emit_orth_moves(Move* moveList, Square from, __m512i squares, u64 mask) {
+    static_assert(sizeof(Move) == 2);
+    if (!mask)
+        return moveList;
+
+    // Valid board squares are 0..89 (< 128), so bit 7 carries the selection mask through
+    // a single vpermb into (S_rev, W_rev, E, N) order and is cleared via XOR with (from << 7).
+    const unsigned cnt    = static_cast<unsigned>(_mm_popcnt_u64(mask));
+    const __m512i  tagged = _mm512_mask_add_epi8(squares, mask, squares, _mm512_set1_epi8(-128));
+    const __m512i  ascTagged =
+      _mm512_permutexvar_epi8(_mm512_loadu_si512(AscOrthPerm.data()), tagged);
+    const u64     ascMask = _mm512_movepi8_mask(ascTagged);
+    const __m512i to8     = _mm512_maskz_compress_epi8(ascMask, ascTagged);
+    const __m512i to16    = _mm512_cvtepu8_epi16(_mm512_castsi512_si256(to8));
+    const __m512i moves =
+      _mm512_xor_si512(to16, _mm512_set1_epi16(static_cast<short>((from << 7) ^ 0x80)));
+
+    _mm512_mask_storeu_epi16(moveList, static_cast<__mmask32>((1U << cnt) - 1U), moves);
+    return moveList + cnt;
 }
 
 #endif  // USE_AVX512ICL
