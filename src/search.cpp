@@ -1917,6 +1917,17 @@ void SearchManager::check_time(Search::Worker& worker) {
         worker.threads.stop = true;
 }
 
+void SearchManager::clear() {
+    // These two affect the time taken on the first move of a game:
+    bestPreviousAverageScore = VALUE_INFINITE;
+    previousTimeReduction    = 0.85;
+
+    callsCnt           = 0;
+    bestPreviousScore  = VALUE_INFINITE;
+    originalTimeAdjust = -1;
+    tm.clear();
+}
+
 void SearchManager::output_pv(Search::Worker&           worker,
                               const ThreadPool&         threads,
                               const TranspositionTable& tt,
