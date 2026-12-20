@@ -30,10 +30,13 @@ using namespace Attacks;
 
 namespace {
 
-Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers) {
-    Color    us     = pos.side_to_move();
-    Square   ksq    = pos.king_square(us);
-    Bitboard target = ~pos.pieces(us);
+template<GenType Type>
+Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers, Bitboard target) {
+    Color  us  = pos.side_to_move();
+    Square ksq = pos.king_square(us);
+
+    assert(!(target & pos.pieces(us)));
+    assert(Type != CAPTURES || !(target & ~occupied));
 
     // Every remaining check must be blocked or captured.
     while (checkers)
@@ -44,12 +47,19 @@ Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers
     }
 
     // Placing a piece between an unobstructed cannon and our king creates a check.
-    Bitboard cannons = attacks_bb(ROOK, ksq, occupied) & pos.pieces(~us, CANNON);
-    while (cannons)
-    {
-        Square s = pop_lsb(cannons);
-        target &= ~(between_bb(ksq, s) ^ square_bb(s));
-    }
+    // Captures only land on occupied squares, so they can never block an unobstructed cannon.
+    if constexpr (Type != CAPTURES)
+        if (target)
+        {
+            Bitboard cannons = attacks_bb(ROOK, ksq) & pos.pieces(~us, CANNON);
+            while (cannons)
+            {
+                Square   s       = pop_lsb(cannons);
+                Bitboard between = between_bb(ksq, s) ^ square_bb(s);
+                if (!(between & occupied))
+                    target &= ~between;
+            }
+        }
 
     return target;
 }
@@ -90,7 +100,8 @@ Move* generate_moves(const Position& pos,
         if (b && (constrained & from))
         {
             Bitboard occupied = pos.pieces() ^ from;
-            b &= legal_targets(pos, occupied, pos.checkers_to(~us, pos.king_square(us), occupied));
+            b = legal_targets<Type>(pos, occupied,
+                                    pos.checkers_to(~us, pos.king_square(us), occupied), b);
         }
 
         while (b)
@@ -121,12 +132,18 @@ Move* generate(const Position& pos, Move* moveList) {
                                            : ~pos.pieces();  // QUIETS
 
     Bitboard constrained = pos.blockers_for_king(us);
-    // Moving a checking cannon's screen also changes the set of legal targets.
-    Bitboard checkers = pos.checkers() & pos.pieces(~us, CANNON);
-    while (checkers)
-        constrained |= between_bb(ksq, pop_lsb(checkers)) & pos.pieces(us);
+    if constexpr (Type == EVASIONS)
+    {
+        // Moving a checking cannon's screen also changes the set of legal targets.
+        Bitboard checkers = pos.checkers() & pos.pieces(~us, CANNON);
+        while (checkers)
+            constrained |= between_bb(ksq, pop_lsb(checkers)) & pos.pieces(us);
+    }
 
-    Bitboard safeTarget = target & legal_targets(pos, pos.pieces(), pos.checkers());
+    Bitboard safeTarget = target;
+    if constexpr (Type != CAPTURES)
+        safeTarget = legal_targets<Type>(pos, pos.pieces(),
+                                         Type == EVASIONS ? pos.checkers() : Bitboard(0), target);
 
     moveList = generate_moves<PAWN, Type>(pos, moveList, target, us, constrained, safeTarget);
     moveList = generate_moves<BISHOP, Type>(pos, moveList, target, us, constrained, safeTarget);
