@@ -408,8 +408,8 @@ bool Search::Worker::iterative_deepening() {
             if (threads.stop && pvIdx)
                 recover_aborted_multipv(rootMoves, pvIdx, multiPV);
 
-            if (multiPV > 1)
-                std::stable_sort(rootMoves.begin() + pvFirst, rootMoves.begin() + pvIdx + 1);
+            // Sort the PV lines searched so far in this group
+            std::stable_sort(rootMoves.begin() + pvFirst, rootMoves.begin() + pvIdx + 1);
 
             // Having sorted the PV lines searched so far, we update the GUI
             if (mainThread && !threads.stop && (pvIdx + 1 == multiPV || nodes > NODES_LIMIT_OUTPUT))
