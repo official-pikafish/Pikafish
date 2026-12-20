@@ -35,9 +35,9 @@ constexpr Keys generate_keys() {
     u64  s    = 1070372;
     auto next = [&s] {
         s ^= s >> 12;
-        s ^= (s << 25) & 0xFFFFFFFFFFFFFFFFULL;
+        s ^= s << 25;
         s ^= s >> 27;
-        return Key((s * 2685821657736338717ULL) & 0xFFFFFFFFFFFFFFFFULL);
+        return Key(s * 2685821657736338717ULL);
     };
     for (Piece pc : {W_ROOK, W_ADVISOR, W_CANNON, W_PAWN, W_KNIGHT, W_BISHOP, W_KING, B_ROOK,
                      B_ADVISOR, B_CANNON, B_PAWN, B_KNIGHT, B_BISHOP, B_KING})
