@@ -63,6 +63,7 @@ endif
 ifeq ($(target_windows),yes)
 	EXE = pikafish.exe
 else ifneq (,$(findstring wasm,$(ARCH)))
+	TARGET_KERNEL := Emscripten
 	EXE = pikafish.js
 else
 	EXE = pikafish
@@ -539,7 +540,7 @@ ifeq ($(COMP),clang)
 	CXXFLAGS += -pedantic -Wextra -Wshadow -Wmissing-prototypes \
 	            -Wconditional-uninitialized -flax-vector-conversions=none
 
-	ifeq ($(filter $(TARGET_KERNEL),Darwin OpenBSD FreeBSD),)
+	ifeq ($(filter $(TARGET_KERNEL),Darwin OpenBSD FreeBSD Emscripten),)
 	ifeq ($(target_windows),)
 	ifneq ($(RTLIB),compiler-rt)
 		LDFLAGS += -latomic
