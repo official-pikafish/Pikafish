@@ -46,6 +46,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install GCC 16
+        uses: egor-tensin/setup-gcc@a2861a8b8538f49cf2850980acccf6b05a1b2ae4 # v2.0
+        with:
+          version: 16
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
