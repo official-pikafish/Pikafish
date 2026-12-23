@@ -58,7 +58,7 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     numaContext(NumaConfig::from_system(DefaultNumaPolicy)),
     threads(),
     networkFile{std::nullopt},
-    network(numaContext, get_default_network()) {
+    network(load_default_network()) {
 
     pos.set(StartFEN);
 
@@ -255,6 +255,10 @@ void Engine::verify_network() const {
 
         onVerifyNetwork(message);
     }
+}
+
+LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
+    return {numaContext, get_default_network()};
 }
 
 LargePagePtr<Eval::NNUE::Network> Engine::get_default_network() {
