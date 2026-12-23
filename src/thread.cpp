@@ -285,6 +285,7 @@ void ThreadPool::start_thinking(Position& pos, Search::LimitsType limits) {
 
     main_manager()->stopOnPonderhit = stop = false;
     main_manager()->ponder                 = limits.ponderMode;
+    main_manager()->callsCnt               = 0;
 
     increaseDepth = true;
 
