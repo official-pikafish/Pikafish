@@ -246,7 +246,7 @@ class AffineTransformSparseInput {
 
         for (IndexType k = 0; k < InputDimensions / 256; ++k)
         {
-            u128  bits = load_as<u64>(nnzInfo.bitset + k * 8);
+            u64   bits = load_as<u64>(nnzInfo.bitset + k * 8);
             isize base = k * 64;
 
             auto* base_addr    = input + base * sizeof(i32);
@@ -395,7 +395,7 @@ class AffineTransformSparseInput {
         {
             const auto* x     = reinterpret_cast<const __m128i*>(input + base);
             const auto  pairs = _mm_packs_epi16(_mm_load_si128(x), _mm_load_si128(x + 1));
-            u128        bits  = u16(~_mm_movemask_epi8(_mm_cmpeq_epi8(pairs, zero)));
+            u64         bits  = u16(~_mm_movemask_epi8(_mm_cmpeq_epi8(pairs, zero)));
             while (bits)
             {
                 const IndexType i    = base + 2 * pop_lsb(bits);

@@ -170,27 +170,38 @@ inline int popcount(Bitboard b) {
 #endif
 }
 
+// Return the least significant bit in a non-zero 64 bit integer
+inline Square lsb(u64 b) {
+    assert(b);
+
+#if defined(_MSC_VER)  // MSVC
+
+    unsigned long idx;
+    _BitScanForward64(&idx, b);
+    return Square(idx);
+
+#else  // Assumed gcc or compatible compiler
+
+    return Square(__builtin_ctzll(b));
+
+#endif
+}
+
 // Return the least significant bit in a non-zero bitboard
 inline Square lsb(Bitboard b) {
     assert(b);
 
 #if defined(_MSC_VER)  // MSVC
 
-    unsigned long idx;
     if (b._Word[0])
-    {
-        _BitScanForward64(&idx, b._Word[0]);
-        return Square(idx);
-    }
-
-    _BitScanForward64(&idx, b._Word[1]);
-    return Square(idx + 64);
+        return lsb(b._Word[0]);
+    return Square(lsb(b._Word[1]) + 64);
 
 #else  // Assumed gcc or compatible compiler
 
     if (u64(b))
-        return Square(__builtin_ctzll(b));
-    return Square(__builtin_ctzll(b >> 64) + 64);
+        return lsb(u64(b));
+    return Square(lsb(u64(b >> 64)) + 64);
 
 #endif
 }
@@ -219,8 +230,9 @@ constexpr Bitboard least_significant_square_bb(Bitboard b) {
     return b & -b;
 }
 
-// Finds and clears the least significant bit in a non-zero bitboard
-inline Square pop_lsb(Bitboard& b) {
+// Finds and clears the least significant bit in a non-zero bitboard or 64-bit integer
+template<typename T>
+inline Square pop_lsb(T& b) {
     assert(b);
     const Square s = lsb(b);
     b &= b - 1;

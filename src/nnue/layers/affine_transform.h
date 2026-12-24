@@ -127,7 +127,7 @@ affine_transform_non_ssse3(i32* output, const i8* weights, const i32* biases, co
             // Inputs are at most 127, so adding 127 sets each nonzero byte's high bit without carry.
             u64 group;
             std::memcpy(&group, input + i, sizeof(group));
-            u128 bits = (group + 0x7F7F7F7F7F7F7F7FULL) & 0x8080808080808080ULL;
+            u64 bits = (group + 0x7F7F7F7F7F7F7F7FULL) & 0x8080808080808080ULL;
             while (bits)
             {
                 const IndexType lane = pop_lsb(bits) / 8;
