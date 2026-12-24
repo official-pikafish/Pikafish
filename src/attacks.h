@@ -123,6 +123,13 @@ constexpr Bitboard pawn_attacks_bb(Square s) {
     return attack;
 }
 
+// Returns the squares attacked by all pawns of the given color in a bitboard.
+constexpr Bitboard pawn_attacks_bb(Color c, Bitboard pawns) {
+    const Bitboard crossed = pawns & HalfBB[~c];
+    return (c == WHITE ? shift(pawns, NORTH) : shift(pawns, SOUTH)) | shift(crossed, WEST)
+         | shift(crossed, EAST);
+}
+
 // Returns the squares that if there is a pawn
 // of the given color in there, it can attack the square s.
 template<Color C>

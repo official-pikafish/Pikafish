@@ -531,35 +531,6 @@ bool Position::legal(Move m) const {
 }
 
 
-// Tests whether a legal move gives a check
-bool Position::gives_check(Move m) const {
-
-    assert(m.is_ok());
-    assert(color_of(moved_piece(m)) == sideToMove);
-
-    Square from = m.from_sq();
-    Square to   = m.to_sq();
-    Square ksq  = king_square(~sideToMove);
-
-    PieceType pt = type_of(moved_piece(m));
-
-    // Is there a direct check?
-    if (pt == CANNON && (check_squares(ROOK) & from) && aligned(from, to, ksq))
-    {
-        if (capture(m) && (ray_pass_bb(ksq, from) & to))
-            return true;
-    }
-    else if (check_squares(pt) & to)
-        return true;
-
-    // Is there a discovered check?
-    if ((blockers_for_king(~sideToMove) & from) && (!aligned(from, to, ksq) || capture(m)))
-        return true;
-
-    return false;
-}
-
-
 // Makes a move, and saves all information necessary
 // to a StateInfo object. The move is assumed to be legal. Pseudo-legal
 // moves should be filtered out before this function is called.

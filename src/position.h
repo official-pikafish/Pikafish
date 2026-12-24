@@ -256,8 +256,10 @@ inline int Position::count() const {
     return count<Pt>(WHITE) + count<Pt>(BLACK);
 }
 
+// White's king is always in the low 64 bits (0..63), Black's in the high bits (64..89).
 inline Square Position::king_square(Color c) const {
-    return c == WHITE ? lsb(u64(pieces(KING))) : Square(64 + lsb(u64(pieces(KING) >> 64)));
+    const u64 king = c == WHITE ? u64(pieces(KING)) : u64(pieces(KING) >> 64);
+    return Square(64 * c + lsb(king));
 }
 
 inline u64 Position::mid_encoding(Color c) const { return midEncoding[c]; }
@@ -269,16 +271,16 @@ inline Bitboard Position::checkers_to(Color c, Square s) const {
 }
 
 // Includes X-ray attacks through the king of color ~c.
-inline Bitboard Position::xattacks_by(PieceType pt, Color c, Bitboard occupied) const {
+sf_always_inline Bitboard Position::xattacks_by(PieceType pt, Color c, Bitboard occupied) const {
 
     Bitboard threats   = 0;
     Bitboard attackers = pieces(c, pt);
+    if (pt == PAWN)
+        return Attacks::pawn_attacks_bb(c, attackers);
     while (attackers)
     {
         Square s = pop_lsb(attackers);
-        if (pt == PAWN)
-            threats |= Attacks::attacks_bb(PAWN, s, c);
-        else if (pt == KING)
+        if (pt == KING)
             threats |=
               Attacks::attacks_bb(KING, s) | (Attacks::attacks_bb(ROOK, s, occupied) & file_bb(s));
         else
@@ -334,6 +336,41 @@ inline bool Position::capture(Move m) const {
 }
 
 inline Piece Position::captured_piece() const { return st->capturedPiece; }
+
+// Tests whether a legal move gives check
+inline bool Position::gives_check(Move m) const {
+
+    assert(m.is_ok());
+    assert(color_of(moved_piece(m)) == sideToMove);
+
+    const auto test = [](const Bitboard& b, Square s) {
+        return bool((u64(b >> (int(s) & 64)) >> (int(s) & 63)) & 1);
+    };
+
+    const Square    from      = m.from_sq();
+    const Square    to        = m.to_sq();
+    const PieceType pt        = type_of(moved_piece(m));
+    const bool      isBlocker = test(st->blockersForKing[~sideToMove], from);
+    const bool      facesKing = test(st->checkSquares[ROOK], from);
+
+    // Most moves neither uncover an attack nor move a cannon facing the enemy king.
+    if (!(isBlocker | (facesKing & (pt == CANNON))))
+        return test(st->checkSquares[pt], to);
+
+    const Square ksq = king_square(~sideToMove);
+
+    // Direct check (a cannon aligned with the enemy king needs a screen via capture)
+    if (pt == CANNON && facesKing && Attacks::aligned(from, to, ksq))
+    {
+        if (capture(m) && (Attacks::ray_pass_bb(ksq, from) & to))
+            return true;
+    }
+    else if (test(st->checkSquares[pt], to))
+        return true;
+
+    // Discovered check
+    return isBlocker && (!Attacks::aligned(from, to, ksq) || capture(m));
+}
 
 inline void Position::put_piece(Piece pc, Square s) {
 
