@@ -109,9 +109,26 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos, 
     const Square ksq  = pos.king_square(perspective);
     const Square oksq = pos.king_square(~perspective);
     auto& [_, mirror] = K6H4::KingBuckets[ksq][oksq][K6H4::requires_mid_mirror(pos, perspective)];
-    Bitboard occupied = pos.pieces();
+    const Bitboard occupied = pos.pieces();
+    const Bitboard beside   = shift(occupied, EAST) | shift(occupied, WEST);
 
-    Bitboard bb = occupied;
+    Bitboard bb = occupied ^ pos.pieces(PAWN);
+    bb |= pos.pieces(WHITE, PAWN) & (shift(occupied, SOUTH) | (HalfBB[BLACK] & beside));
+    bb |= pos.pieces(BLACK, PAWN) & (shift(occupied, NORTH) | (HalfBB[WHITE] & beside));
+
+#ifdef USE_AVX512ICL
+    do
+    {
+        DirtyThreats threats;
+        bb = pos.add_threats(bb, threats);
+        for (const auto& dirty : threats.list)
+        {
+            IndexType index = make_index(perspective, dirty.pc(), dirty.pc_sq(),
+                                         dirty.threatened_sq(), dirty.threatened_pc(), mirror);
+            active.push_back_if_lt(index, Dimensions);
+        }
+    } while (bb);
+#else
     while (bb)
     {
         Square    from     = pop_lsb(bb);
@@ -131,6 +148,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos, 
             active.push_back_if_lt(index, Dimensions);
         }
     }
+#endif
 }
 
 // Get a list of indices for recently changed features

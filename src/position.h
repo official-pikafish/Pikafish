@@ -101,7 +101,10 @@ class Position {
     Bitboard          pieces(Color c, PieceTypes... pts) const;
     Piece             piece_on(Square s) const;
     const BoardArray& piece_array() const;
-    bool              empty(Square s) const;
+#ifdef USE_AVX512ICL
+    Bitboard add_threats(Bitboard attackers, DirtyThreats& dts) const;
+#endif
+    bool empty(Square s) const;
     template<PieceType Pt>
     int count(Color c) const;
     template<PieceType Pt>

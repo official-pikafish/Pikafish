@@ -937,6 +937,31 @@ sf_always_inline void update_focus_threats(Piece                   pc,
 
 }  // namespace
 
+    #ifdef USE_AVX512ICL
+Bitboard Position::add_threats(Bitboard attackers, DirtyThreats& dts) const {
+    using namespace Geometry;
+
+    const BoardBytes before = load_board(board);
+
+    while (attackers && dts.list.size() + 8 <= 96)
+    {
+        const Square  s           = pop_lsb(attackers);
+        const Piece   pc          = piece_on(s);
+        const __m512i squares     = rayspace_permutation_for(s);
+        const __m512i pieces      = permute_board(squares, before);
+        const u64     occupied    = non_zero(pieces);
+        const u64     occ_orth    = occupied & ORTH_MASK;
+        const u64     first       = find_first(occ_orth);
+        const u64     second      = find_first(occ_orth ^ first);
+        const u64     diag1_empty = (~occupied) & DIAG1_MASK;
+
+        const u64 outgoing = outgoing_threats(pc, s, pieces, occupied, first, second, diag1_empty);
+        write_multiple_dirties<true, false>(squares, pieces, outgoing, pc, s, &dts);
+    }
+    return attackers;
+}
+    #endif
+
 void update_piece_threats_on_move(
   Position::BoardArray& board, Piece pc, Square from, Square to, DirtyThreats* const dts) {
     using namespace Geometry;
