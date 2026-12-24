@@ -1224,22 +1224,20 @@ bool Position::see_ge(Move m, int threshold) const {
 #ifdef USE_AVX512ICL
     using namespace Geometry;
 
-    const __m512i squares  = rayspace_permutation_for(to);
-    const __m512i pieces_v = permute_board(squares, load_board(board));
-    const u64 fromMask = _mm512_cmpeq_epi8_mask(squares, _mm512_set1_epi8(static_cast<char>(from)));
-    u64       occupied = non_zero(pieces_v) & ~fromMask;
-    const u64 initOccupied = occupied;
-    const __m512i pbit     = convert_pieces_to_pbit(pieces_v);
-    const u64     isBlack  = _mm512_test_epi8_mask(pieces_v, _mm512_set1_epi8(8));
+    const __m512i squares      = rayspace_permutation_for(to);
+    const __m512i pieces_v     = permute_board(squares, load_board(board));
+    u64           occupied     = non_zero(pieces_v) & slots_without(from, squares);
+    const u64     initOccupied = occupied;
+    const __m512i pbit         = convert_pieces_to_pbit(pieces_v);
+    const u64     isBlack      = _mm512_test_epi8_mask(pieces_v, _mm512_set1_epi8(8));
 
-    u64       occ_orth    = occupied & ORTH_MASK;
-    u64       first       = find_first(occ_orth);
-    u64       second      = find_first(occ_orth ^ first);
+    const u64 occ_orth    = occupied & ORTH_MASK;
+    const u64 first       = find_first(occ_orth);
+    const u64 second      = find_first(occ_orth ^ first);
     const u64 diag1_empty = (~occupied) & DIAG1_MASK;
 
     const __m512i inMask   = _mm512_loadu_si512(IncomingThreatsMask[to].data());
     const u64     staticIn = _mm512_mask_test_epi8_mask(occupied, pbit, inMask);
-    const u64     isRook   = mask_test_pbit(occ_orth, pbit, PBIT_ROOK);
     const u64     isCannon = mask_test_pbit(occ_orth, pbit, PBIT_CANNON);
     const u64     isKing   = mask_test_pbit(occ_orth, pbit, PBIT_KING);
 
@@ -1249,16 +1247,13 @@ bool Position::see_ge(Move m, int threshold) const {
     u64 cannons    = second & isCannon;
 
     // Flying general: if a king attacks `to` directly, include orthogonal king X-rays.
-    // Note: when kingAttacks is false, no king sits at ORTH1_MASK in `staticIn`, so
-    // `ORTH1_MASK & ~rookOrFlyKing` always isolates pawn attackers in `stmAttackers`.
-    const bool kingAttacks   = (nonCannons & isKing) != 0;
-    const u64  rookOrFlyKing = kingAttacks ? (isRook | isKing) : isRook;
+    const bool kingAttacks = (nonCannons & isKing) != 0;
     if (kingAttacks)
         nonCannons |= first & isKing;
 
     u64 attackers = nonCannons | cannons;
 
-    // Fast exit when the opponent has no attackers to `to` (~70% of calls entering the loop).
+    // Fast exit when the opponent has no attackers to `to`.
     Color stm          = ~sideToMove;
     u64   stmAttackers = attackers & (stm == BLACK ? isBlack : ~isBlack);
     if (!stmAttackers)
@@ -1268,16 +1263,17 @@ bool Position::see_ge(Move m, int threshold) const {
     static constexpr int SeeValues[8] = {
       PawnValue, BishopValue, AdvisorValue, CannonValue, KnightValue, RookValue, 0, 0};
 
-    alignas(64) const u64 pieceMasks[8] = {ORTH1_MASK & ~rookOrFlyKing,
-                                           DIAG2_MASK,
-                                           DIAG1_MASK,
-                                           isCannon,
-                                           KNIGHT_SLOTS,
-                                           isRook,
-                                           ~0ULL,
-                                           0ULL};
-    const __m512i         pieceMasksVec = _mm512_load_si512(pieceMasks);
-    const u64             allNonCannon  = staticIn | (kingAttacks ? isKing : 0ULL);
+    // Note: when kingAttacks is false, no king sits at ORTH1_MASK in `staticIn`, so
+    // `ORTH1_MASK & ~rookOrFlyKing` always isolates pawn attackers in `stmAttackers`.
+    const u64 isRook        = mask_test_pbit(occ_orth, pbit, PBIT_ROOK);
+    const u64 rookOrFlyKing = kingAttacks ? (isRook | isKing) : isRook;
+    const u64 allNonCannon  = staticIn | (kingAttacks ? isKing : 0ULL);
+
+    // Insert the variable masks in registers to avoid a 64-byte load stalling on scalar stores.
+    __m512i pieceMasks = _mm512_setr_epi64(0, DIAG2_MASK, DIAG1_MASK, 0, KNIGHT_SLOTS, 0, -1, 0);
+    pieceMasks         = _mm512_mask_set1_epi64(pieceMasks, 1 << 0, ORTH1_MASK & ~rookOrFlyKing);
+    pieceMasks         = _mm512_mask_set1_epi64(pieceMasks, 1 << 3, isCannon);
+    pieceMasks         = _mm512_mask_set1_epi64(pieceMasks, 1 << 5, isRook);
 
     // Lazily project 128-bit pinners/blockers into rayspace only when a side has active pinners.
     u64 rayPinnersW = 0, rayPinnersB = 0;
@@ -1303,7 +1299,7 @@ bool Position::see_ge(Move m, int threshold) const {
                     const __m512i sq   = rayspace_permutation_for(to);
                     const u64     lt64 = _mm512_cmplt_epu8_mask(sq, _mm512_set1_epi8(64));
                     const u64     proj = ray_bitboard_mask(sq, lt64, p) & initOccupied;
-                    rp                 = popcount(Bitboard(proj)) == popcount(p) ? proj : ~0ULL;
+                    rp                 = int(_mm_popcnt_u64(proj)) == popcount(p) ? proj : ~0ULL;
                     rb                 = ray_bitboard_mask(sq, lt64, blockers_for_king(stm));
                 }
             }
@@ -1320,8 +1316,9 @@ bool Position::see_ge(Move m, int threshold) const {
         res ^= 1;
 
         // Branchless least-valuable attacker selection across all 7 piece types via vptestmq.
-        const u8 hitMask = _mm512_test_epi64_mask(
-          pieceMasksVec, _mm512_set1_epi64(static_cast<long long>(stmAttackers)));
+        const __m512i byType =
+          _mm512_and_si512(pieceMasks, _mm512_set1_epi64(static_cast<long long>(stmAttackers)));
+        const u8  hitMask = _mm512_test_epi64_mask(byType, byType);
         const int nextIdx = static_cast<int>(_tzcnt_u32(hitMask));
 
         // If we "capture" with the king but the opponent still has attackers, reverse the result.
@@ -1331,7 +1328,9 @@ bool Position::see_ge(Move m, int threshold) const {
         if ((swap = SeeValues[nextIdx] - swap) < res)
             break;
 
-        occupied ^= pop_min_sq_bit(stmAttackers & pieceMasks[nextIdx], to);
+        const u64 leastValuable = static_cast<u64>(
+          _mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_maskz_compress_epi64(hitMask, byType))));
+        occupied ^= pop_min_sq_bit(leastValuable, to);
 
         // Unified 64-bit SWAR attacker refresh (no piece-type branching).
         const u64 oo = occupied & ORTH_MASK;
