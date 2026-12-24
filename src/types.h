@@ -154,13 +154,13 @@ constexpr Value VALUE_MATED_IN_MAX_PLY = -VALUE_MATE_IN_MAX_PLY;
 constexpr bool is_valid(Value value) { return value != VALUE_NONE; }
 
 constexpr bool is_win(Value value) {
-    assert(is_valid(value));
+    assert(is_valid(value) && value != VALUE_INFINITE);
     return value >= VALUE_MATE_IN_MAX_PLY;
 }
 
 constexpr bool is_loss(Value value) {
-    assert(is_valid(value));
-    return value <= VALUE_MATED_IN_MAX_PLY;
+    assert(is_valid(value) && value != VALUE_INFINITE);
+    return value != -VALUE_INFINITE && value <= VALUE_MATED_IN_MAX_PLY;
 }
 
 constexpr bool is_decisive(Value value) { return is_win(value) || is_loss(value); }
