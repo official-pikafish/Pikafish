@@ -77,7 +77,7 @@ struct PositionSetError: std::runtime_error {
 // traversing the search tree.
 class Position {
    public:
-#ifdef USE_AVX512ICL
+#ifdef USE_AVX2
     using BoardArray = std::array<Piece, 128>;
 #else
     using BoardArray = std::array<Piece, SQUARE_NB>;
@@ -167,9 +167,8 @@ class Position {
 
     void copy_state_infos(const Position& other);
 
-    void put_piece(Piece pc, Square s, DirtyThreats* const dts = nullptr);
-    void remove_piece(Square s, DirtyThreats* const dts = nullptr);
-    void swap_piece(Square s, Piece pc, DirtyThreats* const dts = nullptr);
+    void put_piece(Piece pc, Square s);
+    void remove_piece(Square s);
 
    private:
     // Initialization helpers (used while setting up a position)
@@ -178,9 +177,12 @@ class Position {
     void compute_threats() const;
 
     // Other helpers
+#ifndef USE_AVX2
     template<bool PutPiece, bool ComputeRay = true>
-    void update_piece_threats(Piece pc, Square s, DirtyThreats* const dts) const;
+    void update_piece_threats(Piece pc, Square s, DirtyThreats* const dts, Bitboard line = 0) const;
+#endif
     void move_piece(Square from, Square to, DirtyThreats* const dts = nullptr);
+    void capture_piece(Square from, Square to, DirtyThreats* const dts);
 
     Piece do_move(Move m, int& id);
     void  undo_move(Move m, Piece captured, int id = 0);
@@ -190,7 +192,7 @@ class Position {
     Key adjust_key60(Key k) const;
 
     // Data members
-#ifdef USE_AVX512ICL
+#ifdef USE_AVX2
     alignas(64) BoardArray board;
 #else
     BoardArray board;
@@ -333,7 +335,7 @@ inline bool Position::capture(Move m) const {
 
 inline Piece Position::captured_piece() const { return st->capturedPiece; }
 
-inline void Position::put_piece(Piece pc, Square s, DirtyThreats* const dts) {
+inline void Position::put_piece(Piece pc, Square s) {
 
     board[s] = pc;
     byTypeBB[ALL_PIECES] |= byTypeBB[type_of(pc)] |= s;
@@ -341,17 +343,11 @@ inline void Position::put_piece(Piece pc, Square s, DirtyThreats* const dts) {
     pieceCount[pc]++;
     pieceCount[make_piece(color_of(pc), ALL_PIECES)]++;
     midEncoding[color_of(pc)] += Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][s];
-
-    if (dts)
-        update_piece_threats<true>(pc, s, dts);
 }
 
-inline void Position::remove_piece(Square s, DirtyThreats* const dts) {
+inline void Position::remove_piece(Square s) {
 
     Piece pc = board[s];
-
-    if (dts)
-        update_piece_threats<false>(pc, s, dts);
 
     byTypeBB[ALL_PIECES] ^= s;
     byTypeBB[type_of(pc)] ^= s;
@@ -362,88 +358,79 @@ inline void Position::remove_piece(Square s, DirtyThreats* const dts) {
     midEncoding[color_of(pc)] -= Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][s];
 }
 
-#ifdef USE_AVX512ICL
+#ifdef USE_AVX2
 void update_piece_threats_on_move(
   Position::BoardArray& board, Piece pc, Square from, Square to, DirtyThreats* const dts);
-void update_piece_threats_on_mutate(
-  Position::BoardArray& board, Piece oldPc, Piece pc, Square s, DirtyThreats* const dts);
+void update_piece_threats_on_capture(Position::BoardArray& board,
+                                     Piece                 pc,
+                                     Piece                 captured,
+                                     Square                from,
+                                     Square                to,
+                                     DirtyThreats* const   dts);
 #endif
 
 inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts) {
 
-#ifdef USE_AVX512ICL
-    if (dts)
-    {
-        Piece    pc     = board[from];
-        Bitboard fromTo = from | to;
-
-        assert(board[to] == NO_PIECE);
-
-        byTypeBB[ALL_PIECES] ^= fromTo;
-        byTypeBB[type_of(pc)] ^= fromTo;
-        byColorBB[color_of(pc)] ^= fromTo;
-        midEncoding[color_of(pc)] -= Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][from];
-        midEncoding[color_of(pc)] += Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][to];
-
-        update_piece_threats_on_move(board, pc, from, to, dts);
-        return;
-    }
-#endif
-
     Piece    pc     = board[from];
     Bitboard fromTo = from | to;
 
+#ifndef USE_AVX2
+    const Bitboard line = dts ? Attacks::line_bb(from, to) : Bitboard(0);
+
     if (dts)
-        update_piece_threats<false>(pc, from, dts);
+        update_piece_threats<false>(pc, from, dts, line);
+#endif
 
     byTypeBB[ALL_PIECES] ^= fromTo;
     byTypeBB[type_of(pc)] ^= fromTo;
     byColorBB[color_of(pc)] ^= fromTo;
-    board[from] = NO_PIECE;
-    board[to]   = pc;
     midEncoding[color_of(pc)] -= Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][from];
     midEncoding[color_of(pc)] += Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][to];
 
+#ifdef USE_AVX2
     if (dts)
-        update_piece_threats<true>(pc, to, dts);
-}
-
-inline void Position::swap_piece(Square s, Piece pc, DirtyThreats* const dts) {
-
-#ifdef USE_AVX512ICL
-    if (dts)
-    {
-        Piece old = board[s];
-
-        byTypeBB[type_of(old)] ^= s;
-        byColorBB[color_of(old)] ^= s;
-        byTypeBB[type_of(pc)] ^= s;
-        byColorBB[color_of(pc)] ^= s;
-
-        pieceCount[old]--;
-        pieceCount[make_piece(color_of(old), ALL_PIECES)]--;
-        pieceCount[pc]++;
-        pieceCount[make_piece(color_of(pc), ALL_PIECES)]++;
-
-        midEncoding[color_of(old)] -= Eval::NNUE::Features::K6H4::MidMirrorEncoding[old][s];
-        midEncoding[color_of(pc)] += Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][s];
-
-        update_piece_threats_on_mutate(board, old, pc, s, dts);
-        return;
-    }
+        return update_piece_threats_on_move(board, pc, from, to, dts);
 #endif
 
-    Piece old = board[s];
+    board[from] = NO_PIECE;
+    board[to]   = pc;
 
-    remove_piece(s);
-
+#ifndef USE_AVX2
     if (dts)
-        update_piece_threats<false, false>(old, s, dts);
+        update_piece_threats<true>(pc, to, dts, line);
+#endif
+}
 
-    put_piece(pc, s);
+inline void Position::capture_piece(Square from, Square to, DirtyThreats* const dts) {
 
-    if (dts)
-        update_piece_threats<true, false>(pc, s, dts);
+    Piece pc       = board[from];
+    Piece captured = board[to];
+
+#ifdef USE_AVX2
+    Bitboard fromTo = from | to;
+
+    byTypeBB[ALL_PIECES] ^= from;
+    byTypeBB[type_of(captured)] ^= to;
+    byColorBB[color_of(captured)] ^= to;
+    byTypeBB[type_of(pc)] ^= fromTo;
+    byColorBB[color_of(pc)] ^= fromTo;
+
+    pieceCount[captured]--;
+    pieceCount[make_piece(color_of(captured), ALL_PIECES)]--;
+
+    midEncoding[color_of(captured)] -= Eval::NNUE::Features::K6H4::MidMirrorEncoding[captured][to];
+    midEncoding[color_of(pc)] -= Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][from];
+    midEncoding[color_of(pc)] += Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][to];
+
+    update_piece_threats_on_capture(board, pc, captured, from, to, dts);
+#else
+    update_piece_threats<false>(pc, from, dts);
+    remove_piece(from);
+    remove_piece(to);
+    update_piece_threats<false, false>(captured, to, dts);
+    put_piece(pc, to);
+    update_piece_threats<true, false>(pc, to, dts);
+#endif
 }
 
 inline void Position::do_move(Move m) {

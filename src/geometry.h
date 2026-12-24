@@ -22,7 +22,7 @@
 #include <array>
 #include <tuple>
 
-#ifdef USE_AVX512ICL
+#ifdef USE_AVX2
     #include <immintrin.h>
 #endif
 
@@ -353,33 +353,197 @@ inline u64 find_first(u64 occ_orth) {
     return occ_orth & ~(o - LANE_ONE);
 }
 
+#ifdef USE_AVX2
+
+    #ifdef USE_AVX512ICL
+
+using RayBytes = __m512i;
+
+struct BoardBytes {
+    __m512i lo, hi;
+};
+
+inline RayBytes load_bytes(const void* p) { return _mm512_loadu_si512(p); }
+
+inline BoardBytes load_board(const std::array<Piece, 128>& board) {
+    return {load_bytes(board.data()), load_bytes(board.data() + 64)};
+}
+
+inline RayBytes permute_board(RayBytes squares, const BoardBytes& board) {
+    return _mm512_permutex2var_epi8(board.lo, squares, board.hi);
+}
+
+// All slots except the one holding `s`
+inline u64 slots_without(Square s, RayBytes squares) {
+    return ~_mm512_cmpeq_epi8_mask(squares, _mm512_set1_epi8(static_cast<char>(s)));
+}
+
+inline RayBytes permute_board_without(Square s, RayBytes squares, const BoardBytes& board) {
+    return _mm512_maskz_permutex2var_epi8(slots_without(s, squares), board.lo, squares, board.hi);
+}
+
+inline RayBytes lookup(const void* table, RayBytes v) {
+    const __m128i t = _mm_loadu_si128(static_cast<const __m128i*>(table));
+    return _mm512_shuffle_epi8(_mm512_broadcast_i32x4(t), v);
+}
+
+inline u64 sign_mask(RayBytes v) { return _mm512_movepi8_mask(v); }
+inline u64 test_bytes(RayBytes v, RayBytes w) { return _mm512_test_epi8_mask(v, w); }
+inline u64 non_zero(RayBytes v) { return _mm512_test_epi8_mask(v, v); }
+
+inline u64 test_pbit(RayBytes pbit, PieceBit bit) {
+    return test_bytes(pbit, _mm512_set1_epi8(static_cast<char>(bit)));
+}
+
+    #else
+
+struct RayBytes {
+    __m256i lo, hi;
+
+    u8 operator[](int slot) const { return reinterpret_cast<const u8*>(this)[slot]; }
+};
+
+// The 90-square board split into 6 rows of 16 bytes, each XOR-combined with the
+// preceding row (squares 90..95 stay NO_PIECE).
+struct BoardBytes {
+    __m256i rows[6];
+};
+
+inline RayBytes load_bytes(const void* p) {
+    const auto* v = static_cast<const __m256i*>(p);
+    return {_mm256_loadu_si256(v), _mm256_loadu_si256(v + 1)};
+}
+
+inline BoardBytes load_board(const std::array<Piece, 128>& board) {
+    BoardBytes b;
+    __m256i    last = _mm256_setzero_si256();
+    for (int i = 0; i < 6; ++i)
+    {
+        const auto*   row = reinterpret_cast<const __m128i*>(board.data() + 16 * i);
+        const __m256i v   = _mm256_broadcastsi128_si256(_mm_loadu_si128(row));
+        b.rows[i]         = _mm256_xor_si256(v, last);
+        last              = v;
+    }
+    return b;
+}
+
+// Each square on row r collects telescoping XORs from rows 0..r and zeros from
+// rows r+1..5 (where its decremented index has bit 7 set).
+inline RayBytes permute_board(const RayBytes& squares, const BoardBytes& board) {
+    const auto permute = [&](__m256i sq) {
+        __m256i pieces = _mm256_shuffle_epi8(board.rows[0], sq);
+        for (int i = 1; i < 6; ++i)
+        {
+            sq     = _mm256_sub_epi8(sq, _mm256_set1_epi8(16));
+            pieces = _mm256_xor_si256(pieces, _mm256_shuffle_epi8(board.rows[i], sq));
+        }
+        return pieces;
+    };
+    return {permute(squares.lo), permute(squares.hi)};
+}
+
+inline u64 sign_mask(const RayBytes& v) {
+    return u32(_mm256_movemask_epi8(v.lo)) | (u64(u32(_mm256_movemask_epi8(v.hi))) << 32);
+}
+
+inline RayBytes equal(const RayBytes& v, u8 x) {
+    const __m256i w = _mm256_set1_epi8(static_cast<char>(x));
+    return {_mm256_cmpeq_epi8(v.lo, w), _mm256_cmpeq_epi8(v.hi, w)};
+}
+
+// All slots except the one holding `s`
+inline u64 slots_without(Square s, const RayBytes& squares) {
+    return ~sign_mask(equal(squares, s));
+}
+
+inline RayBytes permute_board_without(Square s, const RayBytes& squares, const BoardBytes& board) {
+    const RayBytes pieces = permute_board(squares, board);
+    const RayBytes gone   = equal(squares, s);
+    return {_mm256_andnot_si256(gone.lo, pieces.lo), _mm256_andnot_si256(gone.hi, pieces.hi)};
+}
+
+inline RayBytes lookup(const void* table, const RayBytes& v) {
+    const __m256i t =
+      _mm256_broadcastsi128_si256(_mm_loadu_si128(static_cast<const __m128i*>(table)));
+    return {_mm256_shuffle_epi8(t, v.lo), _mm256_shuffle_epi8(t, v.hi)};
+}
+
+inline u64 test_bytes(const RayBytes& v, const RayBytes& w) {
+    return ~sign_mask(equal({_mm256_and_si256(v.lo, w.lo), _mm256_and_si256(v.hi, w.hi)}, 0));
+}
+
+inline u64 non_zero(const RayBytes& v) { return ~sign_mask(equal(v, 0)); }
+
+constexpr int shift_to_sign(PieceBit bit) {
+    int n = 7;
+    for (u8 b = bit; b > 1; b >>= 1)
+        --n;
+    return n;
+}
+
+inline u64 test_pbit(const RayBytes& pbit, PieceBit bit) {
+    const int n = shift_to_sign(bit);  // moves the target bit into each byte's sign bit
+    return sign_mask({_mm256_slli_epi16(pbit.lo, n), _mm256_slli_epi16(pbit.hi, n)});
+}
+
+    #endif
+
+inline RayBytes rayspace_permutation_for(Square s) { return load_bytes(Permutations[s].data()); }
+
+inline RayBytes convert_pieces_to_pbit(const RayBytes& pieces) {
+    return lookup(PieceToPieceBit.data(), pieces);
+}
+
+inline u64 outgoing_keep_mask(Piece pc, const RayBytes& pieces) {
+    return sign_mask(lookup(OutgoingKeepLut[pc].data(), pieces));
+}
+
+inline u64 incoming_keep_mask(Piece pc, const RayBytes& pieces) {
+    return sign_mask(lookup(IncomingKeepLut[pc].data(), pieces));
+}
+
+// Returns a mask covering both orthogonal rays along the axis containing `other`
+// (or 0 if `other` does not lie on an orthogonal ray of the focus square).
+inline u64 orthogonal_axis_mask(const RayBytes& squares, Square other) {
+    const u64 fill = ray_fill16(~slots_without(other, squares) & ORTH_MASK);
+    return fill | ray_flip(fill);
+}
+
+inline u64 outgoing_threats(Piece           pc,
+                            Square          s,
+                            const RayBytes& pieces,
+                            u64             occupied,
+                            u64             first,
+                            u64             second,
+                            u64             diag1_empty) {
+    const u64 orth1_empty = (~occupied) & ORTH1_MASK;
+    const u64 base = (type_of(pc) == CANNON ? second : first) | DIAG1_MASK | (diag1_empty << 1)
+                   | (orth1_empty * 0x1800ULL);
+    return OutgoingThreatsMask[pc][s] & base & occupied & outgoing_keep_mask(pc, pieces);
+}
+
+inline u64 incoming_threats(Piece           pc,
+                            Square          s,
+                            const RayBytes& pieces,
+                            const RayBytes& pbit,
+                            u64             first,
+                            u64             second,
+                            u64             diag1_empty,
+                            u64             is_cannon) {
+    const u64 non_cannon_reachable =
+      first | DIAG1_MASK | (diag1_empty << 1) | (diag1_empty << 3) | rotl64(diag1_empty, 18);
+    const u64 non_cannon_in =
+      test_bytes(pbit, load_bytes(IncomingThreatsMask[s].data())) & non_cannon_reachable;
+    const u64 cannon_in = second & is_cannon;
+    return (non_cannon_in | cannon_in) & incoming_keep_mask(pc, pieces);
+}
+
+#endif  // USE_AVX2
+
 #ifdef USE_AVX512ICL
 
-inline __m512i rayspace_permutation_for(Square s) {
-    return _mm512_loadu_si512(Permutations[s].data());
-}
-
-inline __m512i permute_board(__m512i squares, __m512i board_lo, __m512i board_hi) {
-    return _mm512_permutex2var_epi8(board_lo, squares, board_hi);
-}
-
-inline __m512i permute_board(__m512i squares, const std::array<Piece, 128>& board) {
-    const __m512i board_lo = _mm512_loadu_si512(board.data());
-    const __m512i board_hi = _mm512_loadu_si512(board.data() + 64);
-    return permute_board(squares, board_lo, board_hi);
-}
-
-inline __m512i convert_pieces_to_pbit(__m512i pieces) {
-    const __m512i lut = _mm512_broadcast_i32x4(
-      _mm_loadu_si128(reinterpret_cast<const __m128i*>(PieceToPieceBit.data())));
-    return _mm512_shuffle_epi8(lut, pieces);
-}
-
-inline u64 non_zero(__m512i v) { return _mm512_test_epi8_mask(v, v); }
-
-inline u64 test_pbit(__m512i pbit, PieceBit bit) {
-    return _mm512_test_epi8_mask(pbit, _mm512_set1_epi8(static_cast<char>(bit)));
-}
+inline __m512i flip_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); }
+inline __m512i rot16_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b00111001); }
 
 inline u64 mask_test_pbit(u64 mask, __m512i pbit, PieceBit bit) {
     return _mm512_mask_test_epi8_mask(mask, pbit, _mm512_set1_epi8(static_cast<char>(bit)));
@@ -415,54 +579,6 @@ inline u64 pop_min_sq_bit(u64 b, Square focus) {
         b &= b - 1;
     } while (b);
     return bestBit;
-}
-
-inline u64 outgoing_keep_mask(Piece pc, __m512i pieces) {
-    const __m512i lut = _mm512_broadcast_i32x4(
-      _mm_loadu_si128(reinterpret_cast<const __m128i*>(OutgoingKeepLut[pc].data())));
-    return _mm512_movepi8_mask(_mm512_shuffle_epi8(lut, pieces));
-}
-
-inline u64 incoming_keep_mask(Piece pc, __m512i pieces) {
-    const __m512i lut = _mm512_broadcast_i32x4(
-      _mm_loadu_si128(reinterpret_cast<const __m128i*>(IncomingKeepLut[pc].data())));
-    return _mm512_movepi8_mask(_mm512_shuffle_epi8(lut, pieces));
-}
-
-// Returns a mask covering both orthogonal rays along the axis containing `other`
-// (or 0 if `other` does not lie on an orthogonal ray of the focus square).
-inline u64 orthogonal_axis_mask(__m512i squares, Square other) {
-    const u64 hit =
-      _mm512_cmpeq_epi8_mask(squares, _mm512_set1_epi8(static_cast<char>(other))) & ORTH_MASK;
-    const u64 fill = ray_fill16(hit);
-    return fill | ray_flip(fill);
-}
-
-inline __m512i flip_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); }
-inline __m512i rot16_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b00111001); }
-
-inline u64 outgoing_threats(
-  Piece pc, Square s, __m512i pieces, u64 occupied, u64 first, u64 second, u64 diag1_empty) {
-    const u64 orth1_empty = (~occupied) & ORTH1_MASK;
-    const u64 base = (type_of(pc) == CANNON ? second : first) | DIAG1_MASK | (diag1_empty << 1)
-                   | (orth1_empty * 0x1800ULL);
-    return OutgoingThreatsMask[pc][s] & base & occupied & outgoing_keep_mask(pc, pieces);
-}
-
-inline u64 incoming_threats(Piece   pc,
-                            Square  s,
-                            __m512i pieces,
-                            __m512i pbit,
-                            u64     first,
-                            u64     second,
-                            u64     diag1_empty,
-                            u64     is_cannon) {
-    const u64 non_cannon_reachable =
-      first | DIAG1_MASK | (diag1_empty << 1) | (diag1_empty << 3) | rotl64(diag1_empty, 18);
-    const __m512i in_mask       = _mm512_loadu_si512(IncomingThreatsMask[s].data());
-    const u64     non_cannon_in = _mm512_test_epi8_mask(pbit, in_mask) & non_cannon_reachable;
-    const u64     cannon_in     = second & is_cannon;
-    return (non_cannon_in | cannon_in) & incoming_keep_mask(pc, pieces);
 }
 
 // Packs all selected orthogonal destination squares in `mask` into Move(from, to)

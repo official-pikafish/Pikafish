@@ -88,17 +88,15 @@ Move* generate_moves(const Position& pos,
         if (!bb)
             return moveList;
 
-        const auto&   board       = pos.piece_array();
-        const __m512i board_lo    = _mm512_loadu_si512(board.data());
-        const __m512i board_hi    = _mm512_loadu_si512(board.data() + 64);
-        const __m512i colorBit    = _mm512_set1_epi8(8);
-        const bool    hasSafeMask = Type == EVASIONS || (Type == QUIETS && safeTarget != target);
+        const BoardBytes board       = load_board(pos.piece_array());
+        const __m512i    colorBit    = _mm512_set1_epi8(8);
+        const bool       hasSafeMask = Type == EVASIONS || (Type == QUIETS && safeTarget != target);
 
         while (bb)
         {
             const Square  from    = pop_lsb(bb);
             const __m512i squares = rayspace_permutation_for(from);
-            const __m512i pieces  = permute_board(squares, board_lo, board_hi);
+            const __m512i pieces  = permute_board(squares, board);
             const u64     occ     = non_zero(pieces) & ORTH_MASK;
 
             u64 mask = 0;
