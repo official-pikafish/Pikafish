@@ -1284,6 +1284,12 @@ bool Position::see_ge(Move m, int threshold) const {
     if (!stmAttackers)
         return true;
 
+    // If the moved piece uncovers a check or is the screen of a checking cannon, the checker
+    // isn't on `to`, hence capturing the moved piece is only possible with the king.
+    if (((blockers_for_king(stm) & from) || (check_squares(BISHOP) & to))
+        && (piece_on(to) || !aligned(from, to, king_square(stm))) && !(stmAttackers &= isKing))
+        return true;
+
     // Ordered by ascending SEE value: PAWN(0), BISHOP(1), ADVISOR(2), CANNON(3), KNIGHT(4), ROOK(5), KING(6).
     static constexpr int SeeValues[8] = {
       PawnValue, BishopValue, AdvisorValue, CannonValue, KnightValue, RookValue, 0, 0};
@@ -1346,11 +1352,7 @@ bool Position::see_ge(Move m, int threshold) const {
         const u8  hitMask = _mm512_test_epi64_mask(byType, byType);
         const int nextIdx = static_cast<int>(_tzcnt_u32(hitMask));
 
-        // If we "capture" with the king but the opponent still has attackers, reverse the result.
-        if (nextIdx == 6)
-            return (attackers & (stm == BLACK ? ~isBlack : isBlack)) ? res ^ 1 : res;
-
-        if ((swap = SeeValues[nextIdx] - swap) < res)
+        if (nextIdx != 6 && (swap = SeeValues[nextIdx] - swap) < res)
             break;
 
         const u64 leastValuable = static_cast<u64>(
@@ -1367,7 +1369,13 @@ bool Position::see_ge(Move m, int threshold) const {
 
         stm = ~stm;
         attackers &= occupied;
-        if (!(stmAttackers = attackers & (stm == BLACK ? isBlack : ~isBlack)))
+        stmAttackers = attackers & (stm == BLACK ? isBlack : ~isBlack);
+
+        // If we "capture" with the king but the opponent still has attackers, reverse the result.
+        if (nextIdx == 6)
+            return stmAttackers ? res ^ 1 : res;
+
+        if (!stmAttackers)
             break;
     }
 
@@ -1386,6 +1394,12 @@ bool Position::see_ge(Move m, int threshold) const {
     Bitboard cannons    = attackers & pieces(CANNON);
     Bitboard stmAttackers, bb;
     int      res = 1;
+
+    // If the moved piece uncovers a check or is the screen of a checking cannon, the checker
+    // isn't on `to`, hence capturing the moved piece is only possible with the king.
+    if (((blockers_for_king(~stm) & from) || (check_squares(BISHOP) & to))
+        && (piece_on(to) || !aligned(from, to, king_square(~stm))))
+        attackers &= pieces(stm) | pieces(KING);
 
     while (true)
     {
@@ -1468,9 +1482,15 @@ bool Position::see_ge(Move m, int threshold) const {
         }
 
         else  // KING
-              // If we "capture" with the king but the opponent still has attackers,
-              // reverse the result.
+        {
+            // If we "capture" with the king but the opponent still has attackers,
+            // reverse the result.
+            occupied ^= stmAttackers;
+            nonCannons |= attacks_bb(ROOK, to, occupied) & pieces(KING, ROOK);
+            cannons   = attacks_bb(CANNON, to, occupied) & pieces(CANNON);
+            attackers = (nonCannons | cannons) & occupied;
             return (attackers & ~pieces(stm)) ? res ^ 1 : res;
+        }
     }
 
     return bool(res);
