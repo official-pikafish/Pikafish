@@ -172,6 +172,14 @@ Move* generate_moves(const Position& pos,
                                     pos.checkers_to(~us, pos.king_square(us), occupied), b);
         }
 
+#ifdef USE_AVX512ICL
+        if constexpr (Type == QUIETS)
+        {
+            moveList = Geometry::emit_near_moves(moveList, from, b);
+            continue;
+        }
+#endif
+
         while (b)
             *moveList++ = Move(from, pop_lsb(b));
     }

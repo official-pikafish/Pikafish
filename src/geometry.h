@@ -604,6 +604,30 @@ inline Move* emit_orth_moves(Move* moveList, Square from, __m512i squares, u64 m
     return moveList + cnt;
 }
 
+// Emits moves for pieces whose targets lie within +/-20 squares and have at most 8
+// destinations (pawns, advisors, bishops, knights) in ascending destination order.
+inline Move* emit_near_moves(Move* moveList, Square from, Bitboard targets) {
+    static_assert(sizeof(Move) == 2);
+    alignas(64) static constexpr auto Numbers = [] {
+        std::array<u8, 64> numbers{};
+        for (int i = 0; i < 64; ++i)
+            numbers[i] = u8(i);
+        return numbers;
+    }();
+
+    const int      first  = from > 20 ? from - 20 : 0;
+    const u64      window = static_cast<u64>(targets >> first);
+    const unsigned cnt    = static_cast<unsigned>(_mm_popcnt_u64(window));
+    assert(cnt <= 8 && (Bitboard(window) << first) == targets);
+
+    const __m512i to8   = _mm512_maskz_compress_epi8(window, _mm512_loadu_si512(Numbers.data()));
+    const __m128i moves = _mm_add_epi16(_mm_cvtepu8_epi16(_mm512_castsi512_si128(to8)),
+                                        _mm_set1_epi16(static_cast<short>((from << 7) + first)));
+
+    _mm_mask_storeu_epi16(moveList, static_cast<__mmask8>((1U << cnt) - 1U), moves);
+    return moveList + cnt;
+}
+
 #endif  // USE_AVX512ICL
 
 }  // namespace Geometry
