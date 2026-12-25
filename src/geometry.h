@@ -26,6 +26,7 @@
     #include <immintrin.h>
 #endif
 
+#include "bitboard.h"
 #include "nnue/features/full_threats.h"
 #include "types.h"
 
@@ -389,10 +390,21 @@ inline RayBytes lookup(const void* table, RayBytes v) {
 
 inline u64 sign_mask(RayBytes v) { return _mm512_movepi8_mask(v); }
 inline u64 test_bytes(RayBytes v, RayBytes w) { return _mm512_test_epi8_mask(v, w); }
+inline u64 mask_test_bytes(u64 mask, RayBytes v, RayBytes w) {
+    return _mm512_mask_test_epi8_mask(mask, v, w);
+}
 inline u64 non_zero(RayBytes v) { return _mm512_test_epi8_mask(v, v); }
 
 inline u64 test_pbit(RayBytes pbit, PieceBit bit) {
     return test_bytes(pbit, _mm512_set1_epi8(static_cast<char>(bit)));
+}
+
+inline u64 mask_test_pbit(u64 mask, RayBytes pbit, PieceBit bit) {
+    return _mm512_mask_test_epi8_mask(mask, pbit, _mm512_set1_epi8(static_cast<char>(bit)));
+}
+
+inline u64 is_black_mask(RayBytes pieces) {
+    return _mm512_test_epi8_mask(pieces, _mm512_set1_epi8(8));
 }
 
     #else
@@ -472,6 +484,10 @@ inline u64 test_bytes(const RayBytes& v, const RayBytes& w) {
     return ~sign_mask(equal({_mm256_and_si256(v.lo, w.lo), _mm256_and_si256(v.hi, w.hi)}, 0));
 }
 
+inline u64 mask_test_bytes(u64 mask, const RayBytes& v, const RayBytes& w) {
+    return test_bytes(v, w) & mask;
+}
+
 inline u64 non_zero(const RayBytes& v) { return ~sign_mask(equal(v, 0)); }
 
 constexpr int shift_to_sign(PieceBit bit) {
@@ -484,6 +500,23 @@ constexpr int shift_to_sign(PieceBit bit) {
 inline u64 test_pbit(const RayBytes& pbit, PieceBit bit) {
     const int n = shift_to_sign(bit);  // moves the target bit into each byte's sign bit
     return sign_mask({_mm256_slli_epi16(pbit.lo, n), _mm256_slli_epi16(pbit.hi, n)});
+}
+
+inline u64 mask_test_pbit(u64 mask, const RayBytes& pbit, PieceBit bit) {
+    return test_pbit(pbit, bit) & mask;
+}
+
+inline u64 is_black_mask(const RayBytes& pieces) {
+    // Piece color is bit 3 (0x08); shifting each 16-bit lane left by 4 moves
+    // bit 3 of every byte into its sign bit without crossing byte boundaries.
+    return sign_mask({_mm256_slli_epi16(pieces.lo, 4), _mm256_slli_epi16(pieces.hi, 4)});
+}
+
+inline u64 ray_bitboard_mask(const RayBytes& squares, Bitboard bb) {
+    u64 mask = 0;
+    while (bb)
+        mask |= ~slots_without(pop_lsb(bb), squares);
+    return mask;
 }
 
     #endif
@@ -538,26 +571,6 @@ inline u64 incoming_threats(Piece           pc,
     return (non_cannon_in | cannon_in) & incoming_keep_mask(pc, pieces);
 }
 
-#endif  // USE_AVX2
-
-#ifdef USE_AVX512ICL
-
-inline __m512i flip_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); }
-inline __m512i rot16_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b00111001); }
-
-inline u64 mask_test_pbit(u64 mask, __m512i pbit, PieceBit bit) {
-    return _mm512_mask_test_epi8_mask(mask, pbit, _mm512_set1_epi8(static_cast<char>(bit)));
-}
-
-// Projects a 128-bit Bitboard into a 64-bit rayspace mask using vpshufbitqmb.
-// `lt64` must be _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64)).
-inline u64 ray_bitboard_mask(__m512i squares, u64 lt64, Bitboard bb) {
-    const __m512i lo = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb)));
-    const __m512i hi = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb >> 64)));
-    return _mm512_mask_bitshuffle_epi64_mask(lt64, lo, squares)
-         | _mm512_mask_bitshuffle_epi64_mask(~lt64, hi, squares);
-}
-
 // Extracts the single set bit in a non-zero rayspace mask whose underlying board
 // square index is smallest (matching least_significant_square_bb on a Bitboard).
 inline u64 pop_min_sq_bit(u64 b, Square focus) {
@@ -579,6 +592,22 @@ inline u64 pop_min_sq_bit(u64 b, Square focus) {
         b &= b - 1;
     } while (b);
     return bestBit;
+}
+
+#endif  // USE_AVX2
+
+#ifdef USE_AVX512ICL
+
+inline __m512i flip_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); }
+inline __m512i rot16_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b00111001); }
+
+// Projects a 128-bit Bitboard into a 64-bit rayspace mask using vpshufbitqmb.
+// `lt64` must be _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64)).
+inline u64 ray_bitboard_mask(__m512i squares, u64 lt64, Bitboard bb) {
+    const __m512i lo = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb)));
+    const __m512i hi = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb >> 64)));
+    return _mm512_mask_bitshuffle_epi64_mask(lt64, lo, squares)
+         | _mm512_mask_bitshuffle_epi64_mask(~lt64, hi, squares);
 }
 
 // Packs all selected orthogonal destination squares in `mask` into Move(from, to)
