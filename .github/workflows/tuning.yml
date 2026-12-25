@@ -9,7 +9,7 @@ jobs:
   linux:
     env:
       COMP: clang
-      ARCH: x86-64-universal
+      ARCH: ${{ startsWith(github.event.head_commit.message, '[bmi2]') && 'x86-64-bmi2' || startsWith(github.event.head_commit.message, '[avx2]') && 'x86-64-avx2' || 'x86-64-universal' }}
     defaults:
       run:
         working-directory: src
@@ -25,11 +25,15 @@ jobs:
           curl -s https://apt.llvm.org/llvm.sh | sudo bash -s -- $LLVM_VERSION
           sudo apt install -y libc++-$LLVM_VERSION-dev libc++abi-$LLVM_VERSION-dev libunwind-$LLVM_VERSION-dev
           echo "EXTRACXXFLAGS=-stdlib=libc++" >> $GITHUB_ENV
-          echo "EXTRALDFLAGS=-stdlib=libc++" >> $GITHUB_ENV
+          if [ "$ARCH" = "x86-64-universal" ]; then
+            echo "EXTRALDFLAGS=-stdlib=libc++" >> $GITHUB_ENV
+          else
+            echo "EXTRALDFLAGS=-nostdlib++ -stdlib=libc++ -rtlib=compiler-rt -unwindlib=libunwind -Wl,-Bstatic -lc++ -lc++abi -lunwind -Wl,-Bdynamic" >> $GITHUB_ENV
+          fi
           echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> $GITHUB_PATH
 
       - name: make
-        run: make -j$(nproc) build && make strip
+        run: make -j$(nproc) build && make strip && ldd ./pikafish
 
       - name: upload to fishtest
         run: curl https://test.pikafish.org/api/pre_upload -F file=@pikafish -F "file_type=engine" -F "password=${{ secrets.NOTHING }}"
