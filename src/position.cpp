@@ -285,9 +285,13 @@ std::optional<PositionSetError> Position::set(const string& fenStr) {
 }
 
 
-// Sets pinners and where stm can give check. Squares threatened by ~stm are
-// computed lazily by compute_threats().
+// Invalidates lazy extra bitboards and threats so they are computed on demand.
 void Position::set_extra_bitboards() const {
+    st->checkSquares[ROOK]  = 0;
+    st->threats[ALL_PIECES] = 0;
+}
+
+void Position::compute_extra_bitboards() const {
 
     update_blockers<WHITE>();
     update_blockers<BLACK>();
@@ -299,8 +303,6 @@ void Position::set_extra_bitboards() const {
     st->checkSquares[CANNON] = attacks_bb(CANNON, ksq, pieces());
     st->checkSquares[ROOK]   = attacks_bb(ROOK, ksq, pieces());
     st->checkSquares[KING] = st->checkSquares[ADVISOR] = st->checkSquares[BISHOP] = 0;
-
-    st->threats[ALL_PIECES] = 0;
 
     Bitboard hollowCannons = st->checkSquares[ROOK] & pieces(sideToMove, CANNON);
     if (hollowCannons)
@@ -515,6 +517,9 @@ bool Position::legal(Move m) const {
     // attacked by the opponent.
     if (type_of(piece_on(from)) == KING)
         return !(to & threats_by(ALL_PIECES));
+
+    if (!checkers())
+        ensure_extra_bitboards();
 
     // Moving an unpinned piece cannot expose an attack.
     if (!checkers() && !(blockers_for_king(us) & from))
@@ -1601,6 +1606,7 @@ u16 Position::chased(Color c) {
 
     u16 chase = 0;
 
+    ensure_extra_bitboards();
     std::swap(c, sideToMove);
 
     // King and pawn can legally perpetual chase
