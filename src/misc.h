@@ -210,6 +210,7 @@ class ValueList {
    public:
     usize size() const { return size_; }
     int   ssize() const { return int(size_); }
+    void  clear() { size_ = 0; }
     void  push_back(const T& value) {
         assert(size_ < MaxSize);
         values_[size_++] = value;
@@ -229,6 +230,11 @@ class ValueList {
         size_ += count;
         assert(size_ <= MaxSize);
         return result;
+    }
+    void append(const T* first, const T* last) {
+        assert(usize(last - first) <= MaxSize - size_);
+        std::copy(first, last, values_ + size_);
+        size_ += last - first;
     }
 
    private:
