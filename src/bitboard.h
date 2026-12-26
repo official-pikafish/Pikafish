@@ -180,6 +180,10 @@ inline Square lsb(u64 b) {
     _BitScanForward64(&idx, b);
     return Square(idx);
 
+#elif defined(USE_PEXT)
+
+    return Square(_tzcnt_u64(b));
+
 #else  // Assumed gcc or compatible compiler
 
     return Square(__builtin_ctzll(b));
@@ -196,6 +200,12 @@ inline Square lsb(Bitboard b) {
     if (b._Word[0])
         return lsb(b._Word[0]);
     return Square(lsb(b._Word[1]) + 64);
+
+#elif defined(USE_PEXT)  // BMI1 tzcnt is defined for 0
+
+    const u64 lo = u64(b);
+    const u64 hi = u64(b >> 64);
+    return Square(lo ? _tzcnt_u64(lo) : _tzcnt_u64(hi) + 64);
 
 #else  // Assumed gcc or compatible compiler
 

@@ -35,6 +35,16 @@ using namespace Attacks;
 
 namespace {
 
+sf_always_inline Move* emit_moves(Move* moveList, Square from, Bitboard b) {
+    u64 lo = u64(b);
+    while (lo)
+        *moveList++ = Move(from, pop_lsb(lo));
+    u64 hi = u64(b >> 64);
+    while (hi)
+        *moveList++ = Move(from, Square(pop_lsb(hi) + 64));
+    return moveList;
+}
+
 template<GenType Type>
 Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers, Bitboard target) {
     Color  us  = pos.side_to_move();
@@ -146,26 +156,24 @@ Move* generate_moves(const Position& pos,
 
     while (bb)
     {
-        Square   from       = pop_lsb(bb);
-        Bitboard b          = 0;
-        Bitboard moveTarget = constrained & from ? target : safeTarget;
+        const Square   from          = pop_lsb(bb);
+        const bool     isConstrained = bool(constrained & from);
+        const Bitboard moveTarget    = Type == CAPTURES || isConstrained ? target : safeTarget;
+        Bitboard       b;
         if constexpr (Pt != CANNON)
             b = (Pt != PAWN ? attacks_bb(Pt, from, pos.pieces()) : attacks_bb(PAWN, from, us))
               & moveTarget;
+        else if constexpr (Type == CAPTURES)
+            b = attacks_bb(CANNON, from, pos.pieces()) & moveTarget;
+        else if constexpr (Type == QUIETS)
+            b = attacks_bb(ROOK, from, pos.pieces()) & moveTarget;
         else
         {
-            // Generate cannon capture moves.
-            if (Type != QUIETS)
-                b |= attacks_bb(CANNON, from, pos.pieces()) & pos.pieces(~us);
-
-            // Generate cannon quiet moves.
-            if (Type != CAPTURES)
-                b |= attacks_bb(ROOK, from, pos.pieces()) & ~pos.pieces();
-
-            b &= moveTarget;
+            const auto [rookAtt, cannonAtt] = SliderMagics[from].attack_bb_both(from, pos.pieces());
+            b = ((cannonAtt & pos.pieces(~us)) | (rookAtt & ~pos.pieces())) & moveTarget;
         }
 
-        if (b && (constrained & from))
+        if (b && isConstrained)
         {
             Bitboard occupied = pos.pieces() ^ from;
             b = legal_targets<Type>(pos, occupied,
@@ -180,8 +188,7 @@ Move* generate_moves(const Position& pos,
         }
 #endif
 
-        while (b)
-            *moveList++ = Move(from, pop_lsb(b));
+        moveList = emit_moves(moveList, from, b);
     }
 
     return moveList;
@@ -233,8 +240,7 @@ Move* generate(const Position& pos, Move* moveList) {
     Bitboard b = attacks_bb(KING, ksq) & target;
     if (b)
         b &= ~pos.threats_by(ALL_PIECES);
-    while (b)
-        *moveList++ = Move(ksq, pop_lsb(b));
+    moveList = emit_moves(moveList, ksq, b);
 
     return moveList;
 }
