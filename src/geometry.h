@@ -103,59 +103,6 @@ alignas(64) inline constexpr auto Permutations = []() constexpr {
     return permutations;
 }();
 
-// Sentinel bit at the first out-of-board slot (pos 0..9) of each orthogonal lane,
-// so `(occ | OrthSentinel[s]) - LANE_ONE` yields all empty squares up to the first
-// blocker or board edge on all 4 rays simultaneously without cross-lane borrows.
-alignas(64) inline constexpr auto OrthSentinel = []() constexpr {
-    std::array<u64, SQUARE_NB> sentinels{};
-    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
-    {
-        const Square s = static_cast<Square>(focus);
-        u64          m = 0;
-        for (int lane = 0; lane < 4; ++lane)
-        {
-            int pos = 0;
-            while (pos < 9 && Permutations[s][lane * 16 + pos] != SQ_NONE)
-                ++pos;
-            m |= 1ULL << (lane * 16 + pos);
-        }
-        sentinels[s] = m;
-    }
-    return sentinels;
-}();
-
-// Byte permutation that maps the 34 orthogonal rayspace slots from (N, E, S, W)
-// into strictly ascending Square order (S_rev, W_rev, E, N). Remaining 30 bytes map
-// to unused slot 15 (always SQ_NONE with selection bit 7 == 0).
-alignas(64) inline constexpr std::array<u8, 64> AscOrthPerm = {
-  // S (reversed: dr = -9..-1), W (reversed: df = -8..-1)
-  40, 39, 38, 37, 36, 35, 34, 33, 32, 55, 54, 53, 52, 51, 50, 49, 48,
-  // E (df = +1..+8), N (dr = +1..+9)
-  16, 17, 18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4, 5, 6, 7, 8,
-  // Unused tail -> slot 15 (SQ_NONE)
-  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
-  15, 15, 15, 15, 15, 15};
-
-static_assert(
-  []() constexpr {
-      for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
-      {
-          int prev = -1;
-          for (int i = 0; i < 34; ++i)
-          {
-              const Square sq = Permutations[focus][AscOrthPerm[i]];
-              if (sq != SQ_NONE)
-              {
-                  if (static_cast<int>(sq) <= prev)
-                      return false;
-                  prev = static_cast<int>(sq);
-              }
-          }
-      }
-      return true;
-  }(),
-  "AscOrthPerm must order all valid orthogonal squares strictly ascending");
-
 enum PieceBit : u8 {
     PBIT_NONE       = 0,
     PBIT_WHITE_PAWN = 0b00000001,
@@ -345,13 +292,15 @@ inline u64 ray_fill16(u64 br) {
     return br - (br >> 15);
 }
 
-// Finds the lowest set bit in bits 0..8 of each 16-bit lane simultaneously.
-// Uses bit 9 (DIAG1_MASK) as a borrow guard so lanes cannot borrow across boundaries.
+// Lowest set bit in bits 0..8 of each 16-bit lane (bit 9 acts as borrow guard).
 inline u64 find_first(u64 occ_orth) {
     const u64 o = occ_orth | DIAG1_MASK;
-    // Every occupied bit is set in o, so only bits cleared by the
-    // subtraction can survive. This lets the mask use AND-NOT directly.
     return occ_orth & ~(o - LANE_ONE);
+}
+
+// Non-cannon slots reachable from the focus square given first orthogonal blockers and empty diag1.
+inline u64 non_cannon_reachable(u64 first, u64 diag1_empty) {
+    return first | DIAG1_MASK | (diag1_empty << 1) | (diag1_empty << 3) | rotl64(diag1_empty, 18);
 }
 
 #ifdef USE_AVX2
@@ -415,8 +364,7 @@ struct RayBytes {
     u8 operator[](int slot) const { return reinterpret_cast<const u8*>(this)[slot]; }
 };
 
-// The 90-square board split into 6 rows of 16 bytes, each XOR-combined with the
-// preceding row (squares 90..95 stay NO_PIECE).
+// Six 16-byte rows XOR-combined with the previous row (squares 90..95 stay NO_PIECE).
 struct BoardBytes {
     __m256i rows[6];
 };
@@ -439,17 +387,23 @@ inline BoardBytes load_board(const std::array<Piece, 128>& board) {
     return b;
 }
 
-// Each square on row r collects telescoping XORs from rows 0..r and zeros from
-// rows r+1..5 (where its decremented index has bit 7 set).
+// Telescoping row XORs: rows past a square's own row have negative indices and yield 0.
 inline RayBytes permute_board(const RayBytes& squares, const BoardBytes& board) {
-    const auto permute = [&](__m256i sq) {
-        __m256i pieces = _mm256_shuffle_epi8(board.rows[0], sq);
-        for (int i = 1; i < 6; ++i)
-        {
-            sq     = _mm256_sub_epi8(sq, _mm256_set1_epi8(16));
-            pieces = _mm256_xor_si256(pieces, _mm256_shuffle_epi8(board.rows[i], sq));
-        }
-        return pieces;
+    const __m256i c16     = _mm256_set1_epi8(16);
+    const __m256i c32     = _mm256_set1_epi8(32);
+    const auto    permute = [&](__m256i sq0) {
+        const __m256i sq1 = _mm256_sub_epi8(sq0, c16);
+        const __m256i sq2 = _mm256_sub_epi8(sq0, c32);
+        const __m256i sq3 = _mm256_sub_epi8(sq1, c32);
+        const __m256i sq4 = _mm256_sub_epi8(sq2, c32);
+        const __m256i sq5 = _mm256_sub_epi8(sq3, c32);
+        const __m256i p01 = _mm256_xor_si256(_mm256_shuffle_epi8(board.rows[0], sq0),
+                                             _mm256_shuffle_epi8(board.rows[1], sq1));
+        const __m256i p23 = _mm256_xor_si256(_mm256_shuffle_epi8(board.rows[2], sq2),
+                                             _mm256_shuffle_epi8(board.rows[3], sq3));
+        const __m256i p45 = _mm256_xor_si256(_mm256_shuffle_epi8(board.rows[4], sq4),
+                                             _mm256_shuffle_epi8(board.rows[5], sq5));
+        return _mm256_xor_si256(_mm256_xor_si256(p01, p23), p45);
     };
     return {permute(squares.lo), permute(squares.hi)};
 }
@@ -498,7 +452,9 @@ constexpr int shift_to_sign(PieceBit bit) {
 }
 
 inline u64 test_pbit(const RayBytes& pbit, PieceBit bit) {
-    const int n = shift_to_sign(bit);  // moves the target bit into each byte's sign bit
+    const int n = shift_to_sign(bit);
+    if (n == 0)
+        return sign_mask(pbit);
     return sign_mask({_mm256_slli_epi16(pbit.lo, n), _mm256_slli_epi16(pbit.hi, n)});
 }
 
@@ -506,9 +462,8 @@ inline u64 mask_test_pbit(u64 mask, const RayBytes& pbit, PieceBit bit) {
     return test_pbit(pbit, bit) & mask;
 }
 
+// Piece color is bit 3 (0x08); shifting left by 4 moves it into each byte's sign bit.
 inline u64 is_black_mask(const RayBytes& pieces) {
-    // Piece color is bit 3 (0x08); shifting each 16-bit lane left by 4 moves
-    // bit 3 of every byte into its sign bit without crossing byte boundaries.
     return sign_mask({_mm256_slli_epi16(pieces.lo, 4), _mm256_slli_epi16(pieces.hi, 4)});
 }
 
@@ -535,11 +490,11 @@ inline u64 incoming_keep_mask(Piece pc, const RayBytes& pieces) {
     return sign_mask(lookup(IncomingKeepLut[pc].data(), pieces));
 }
 
-// Returns a mask covering both orthogonal rays along the axis containing `other`
-// (or 0 if `other` does not lie on an orthogonal ray of the focus square).
-inline u64 orthogonal_axis_mask(const RayBytes& squares, Square other) {
-    const u64 fill = ray_fill16(~slots_without(other, squares) & ORTH_MASK);
-    return fill | ray_flip(fill);
+// Mask covering all orthogonal rays except the axis shared by `s1` and `s2`.
+inline u64 orthogonal_axis_exclude(Square s1, Square s2) {
+    const bool sameFile = file_of(s1) == file_of(s2);
+    const bool sameRank = rank_of(s1) == rank_of(s2);
+    return sameFile ? ~0x0000'7FFF'0000'7FFFULL : sameRank ? ~0x7FFF'0000'7FFF'0000ULL : ~0ULL;
 }
 
 inline u64 outgoing_threats(Piece           pc,
@@ -555,6 +510,13 @@ inline u64 outgoing_threats(Piece           pc,
     return OutgoingThreatsMask[pc][s] & base & occupied & outgoing_keep_mask(pc, pieces);
 }
 
+inline u64 incoming_threats_raw(
+  Square s, const RayBytes& pbit, u64 first, u64 second, u64 diag1_empty, u64 is_cannon) {
+    const u64 non_cannon_in = test_bytes(pbit, load_bytes(IncomingThreatsMask[s].data()))
+                            & non_cannon_reachable(first, diag1_empty);
+    return non_cannon_in | (second & is_cannon);
+}
+
 inline u64 incoming_threats(Piece           pc,
                             Square          s,
                             const RayBytes& pieces,
@@ -563,12 +525,8 @@ inline u64 incoming_threats(Piece           pc,
                             u64             second,
                             u64             diag1_empty,
                             u64             is_cannon) {
-    const u64 non_cannon_reachable =
-      first | DIAG1_MASK | (diag1_empty << 1) | (diag1_empty << 3) | rotl64(diag1_empty, 18);
-    const u64 non_cannon_in =
-      test_bytes(pbit, load_bytes(IncomingThreatsMask[s].data())) & non_cannon_reachable;
-    const u64 cannon_in = second & is_cannon;
-    return (non_cannon_in | cannon_in) & incoming_keep_mask(pc, pieces);
+    return incoming_threats_raw(s, pbit, first, second, diag1_empty, is_cannon)
+         & incoming_keep_mask(pc, pieces);
 }
 
 // Extracts the single set bit in a non-zero rayspace mask whose underlying board
@@ -598,27 +556,49 @@ inline u64 pop_min_sq_bit(u64 b, Square focus) {
 
 #ifdef USE_AVX512ICL
 
+// Sentinel bit at the first out-of-board slot of each orthogonal lane.
+alignas(64) inline constexpr auto OrthSentinel = []() constexpr {
+    std::array<u64, SQUARE_NB> sentinels{};
+    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    {
+        const Square s = static_cast<Square>(focus);
+        u64          m = 0;
+        for (int lane = 0; lane < 4; ++lane)
+        {
+            int pos = 0;
+            while (pos < 9 && Permutations[s][lane * 16 + pos] != SQ_NONE)
+                ++pos;
+            m |= 1ULL << (lane * 16 + pos);
+        }
+        sentinels[s] = m;
+    }
+    return sentinels;
+}();
+
+// Maps the 34 orthogonal slots from (N, E, S, W) into ascending Square order (S_rev, W_rev, E, N).
+alignas(64) inline constexpr std::array<u8, 64> AscOrthPerm = {
+  40, 39, 38, 37, 36, 35, 34, 33, 32, 55, 54, 53, 52, 51, 50, 49, 48, 16, 17, 18, 19, 20,
+  21, 22, 23, 0,  1,  2,  3,  4,  5,  6,  7,  8,  15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15};
+
 inline __m512i flip_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); }
 inline __m512i rot16_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b00111001); }
 
-// Projects a 128-bit Bitboard into a 64-bit rayspace mask using vpshufbitqmb.
-// `lt64` must be _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64)).
-inline u64 ray_bitboard_mask(__m512i squares, u64 lt64, Bitboard bb) {
-    const __m512i lo = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb)));
-    const __m512i hi = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb >> 64)));
+// Projects a 128-bit Bitboard into a 64-bit rayspace mask.
+inline u64 ray_bitboard_mask(__m512i squares, Bitboard bb) {
+    const u64     lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
+    const __m512i lo   = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb)));
+    const __m512i hi   = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb >> 64)));
     return _mm512_mask_bitshuffle_epi64_mask(lt64, lo, squares)
          | _mm512_mask_bitshuffle_epi64_mask(~lt64, hi, squares);
 }
 
-// Packs all selected orthogonal destination squares in `mask` into Move(from, to)
-// entries in strictly ascending Square order (matching scalar pop_lsb order).
+// Packs selected orthogonal destinations in ascending Square order (bit 7 carries selection).
 inline Move* emit_orth_moves(Move* moveList, Square from, __m512i squares, u64 mask) {
     static_assert(sizeof(Move) == 2);
     if (!mask)
         return moveList;
 
-    // Valid board squares are 0..89 (< 128), so bit 7 carries the selection mask through
-    // a single vpermb into (S_rev, W_rev, E, N) order and is cleared via XOR with (from << 7).
     const unsigned cnt    = static_cast<unsigned>(_mm_popcnt_u64(mask));
     const __m512i  tagged = _mm512_mask_add_epi8(squares, mask, squares, _mm512_set1_epi8(-128));
     const __m512i  ascTagged =
@@ -633,8 +613,7 @@ inline Move* emit_orth_moves(Move* moveList, Square from, __m512i squares, u64 m
     return moveList + cnt;
 }
 
-// Emits moves for pieces whose targets lie within +/-20 squares and have at most 8
-// destinations (pawns, advisors, bishops, knights) in ascending destination order.
+// Emits moves for pieces within +/-20 squares and at most 8 targets (pawns, advisors, bishops, knights).
 inline Move* emit_near_moves(Move* moveList, Square from, Bitboard targets) {
     static_assert(sizeof(Move) == 2);
     alignas(64) static constexpr auto Numbers = [] {

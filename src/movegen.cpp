@@ -134,15 +134,13 @@ Move* generate_moves(const Position& pos,
                   pos, occupied, pos.checkers_to(~us, pos.king_square(us), occupied), target);
                 if (!legal)
                     continue;
-                const u64 lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
-                mask &= ray_bitboard_mask(squares, lt64, legal);
+                mask &= ray_bitboard_mask(squares, legal);
             }
             else if (hasSafeMask)
             {
                 if (!safeTarget)
                     continue;
-                const u64 lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
-                mask &= ray_bitboard_mask(squares, lt64, safeTarget);
+                mask &= ray_bitboard_mask(squares, safeTarget);
             }
 
             moveList = emit_orth_moves(moveList, from, squares, mask);
