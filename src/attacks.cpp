@@ -137,14 +137,14 @@ template<PieceType pt>
 std::array<Magic, SQUARE_NB>
 init_magics(MagicMask table[] IF_NOT_PEXT(, const Bitboard magicsInit[]));
 
-const std::array<Magic, SQUARE_NB> BishopMagics =
-  init_magics<BISHOP>(BishopTable.data() IF_NOT_PEXT(, BishopMagicsInit));
-const std::array<Magic, SQUARE_NB> KnightMagics =
-  init_magics<KNIGHT>(KnightTable.data() IF_NOT_PEXT(, KnightMagicsInit));
-const std::array<Magic, SQUARE_NB> KnightToMagics =
-  init_magics<KNIGHT_TO>(KnightToTable.data() IF_NOT_PEXT(, KnightToMagicsInit));
-
 }
+
+extern const std::array<Magic, SQUARE_NB> BishopMagics =
+  init_magics<BISHOP>(BishopTable.data() IF_NOT_PEXT(, BishopMagicsInit));
+extern const std::array<Magic, SQUARE_NB> KnightMagics =
+  init_magics<KNIGHT>(KnightTable.data() IF_NOT_PEXT(, KnightMagicsInit));
+extern const std::array<Magic, SQUARE_NB> KnightToMagics =
+  init_magics<KNIGHT_TO>(KnightToTable.data() IF_NOT_PEXT(, KnightToMagicsInit));
 
 extern const std::array<SliderMagic, SQUARE_NB> SliderMagics = init_slider_magics();
 
@@ -196,23 +196,6 @@ alignas(64) extern const SquarePairBB LeaperPassBB = []() {
     return t;
 }();
 
-const Magic& magic(Square s, PieceType pt) {
-
-    assert(is_ok(s));
-
-    switch (pt)
-    {
-    case BISHOP :
-        return BishopMagics[s];
-    case KNIGHT :
-        return KnightMagics[s];
-    case KNIGHT_TO :
-        return KnightToMagics[s];
-    default :
-        sf_unreachable();
-    }
-}
-
 namespace {
 
 // Computes all bishop and knight attacks at startup.
@@ -259,7 +242,8 @@ init_magics(MagicMask table[] IF_NOT_PEXT(, const Bitboard magicsInit[])) {
             Bitboard attacks = lame_leaper_attack<pt>(s, b);
 
 #ifdef USE_PEXT
-            m.attacks[m.index(b)] = u32(pext(attacks, m.pseudoAttacks, 16));
+            assert(popcount(u64(m.pseudoAttacks)) <= 8);
+            m.attacks[m.index(b)] = u16(pext(attacks, m.pseudoAttacks, 8));
 #else
             m.attacks[m.index(b)] = attacks;
 #endif

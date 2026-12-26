@@ -276,10 +276,12 @@ void Position::compute_check_info() const {
 
     Square ksq = king_square(~sideToMove);
 
+    const auto [rookAtt, cannonAtt] = SliderMagics[ksq].attack_bb_both(ksq, pieces());
+
     st->checkSquares[PAWN]   = attacks_bb(PAWN_TO, ksq, sideToMove);
     st->checkSquares[KNIGHT] = attacks_bb(KNIGHT_TO, ksq, pieces());
-    st->checkSquares[CANNON] = attacks_bb(CANNON, ksq, pieces());
-    st->checkSquares[ROOK]   = attacks_bb(ROOK, ksq, pieces());
+    st->checkSquares[CANNON] = cannonAtt;
+    st->checkSquares[ROOK]   = rookAtt;
     st->checkSquares[KING] = st->checkSquares[ADVISOR] = st->checkSquares[BISHOP] = 0;
 
     Bitboard hollowCannons = st->checkSquares[ROOK] & pieces(sideToMove, CANNON);
@@ -430,12 +432,11 @@ void Position::update_blockers() const {
 // Slider attacks use the occupied bitboard to indicate occupancy.
 Bitboard Position::attackers_to(Square s, Bitboard occupied) const {
 
+    const auto [rookAtt, cannonAtt] = SliderMagics[s].attack_bb_both(s, occupied);
     return (attacks_bb(PAWN_TO, s, WHITE) & pieces(WHITE, PAWN))
          | (attacks_bb(PAWN_TO, s, BLACK) & pieces(BLACK, PAWN))
-         | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT))
-         | (attacks_bb(ROOK, s, occupied) & pieces(ROOK))
-         | (attacks_bb(CANNON, s, occupied) & pieces(CANNON))
-         | (attacks_bb(BISHOP, s, occupied) & pieces(BISHOP))
+         | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT)) | (rookAtt & pieces(ROOK))
+         | (cannonAtt & pieces(CANNON)) | (attacks_bb(BISHOP, s, occupied) & pieces(BISHOP))
          | (attacks_bb(ADVISOR, s) & pieces(ADVISOR)) | (attacks_bb(KING, s) & pieces(KING));
 }
 
@@ -445,10 +446,10 @@ Bitboard Position::attackers_to(Square s, Bitboard occupied) const {
 // to indicate occupancy.
 Bitboard Position::checkers_to(Color c, Square s, Bitboard occupied) const {
 
+    const auto [rookAtt, cannonAtt] = SliderMagics[s].attack_bb_both(s, occupied);
     return ((attacks_bb(PAWN_TO, s, c) & pieces(PAWN))
-            | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT))
-            | (attacks_bb(ROOK, s, occupied) & pieces(KING, ROOK))
-            | (attacks_bb(CANNON, s, occupied) & pieces(CANNON)))
+            | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT)) | (rookAtt & pieces(KING, ROOK))
+            | (cannonAtt & pieces(CANNON)))
          & pieces(c);
 }
 
@@ -1046,8 +1047,7 @@ void Position::update_piece_threats(Piece                     pc,
                                     [[maybe_unused]] Bitboard line) const {
     Bitboard occupied = pieces();
 
-    const Bitboard rAttacks = attacks_bb(ROOK, s, occupied);
-    const Bitboard cAttacks = attacks_bb(CANNON, s, occupied);
+    const auto [rAttacks, cAttacks] = SliderMagics[s].attack_bb_both(s, occupied);
 
     // Outgoing threats
     Bitboard threatened;

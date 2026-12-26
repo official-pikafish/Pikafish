@@ -36,7 +36,7 @@ namespace Stockfish::Attacks {
 
 #ifdef USE_PEXT
     #define IF_NOT_PEXT(...)
-using MagicMask = u32;
+using MagicMask = u16;
 #else
     #define IF_NOT_PEXT(...) __VA_ARGS__
 using MagicMask = Bitboard;
@@ -65,14 +65,35 @@ struct Magic {
 
     Bitboard attack_bb(Bitboard occupied) const {
 #ifdef USE_PEXT
-        return pdep(attacks[index(occupied)], pseudoAttacks);
+        const u16 att = attacks[index(occupied)];
+        return (Bitboard(_pdep_u64(att >> 8, u64(pseudoAttacks >> 64))) << 64)
+             | _pdep_u64(att, u64(pseudoAttacks));
 #else
         return attacks[index(occupied)];
 #endif
     }
 };
 
-const Magic& magic(Square s, PieceType pt);
+extern const std::array<Magic, SQUARE_NB> BishopMagics;
+extern const std::array<Magic, SQUARE_NB> KnightMagics;
+extern const std::array<Magic, SQUARE_NB> KnightToMagics;
+
+sf_always_inline const Magic& magic(Square s, PieceType pt) {
+
+    assert(is_ok(s));
+
+    switch (pt)
+    {
+    case BISHOP :
+        return BishopMagics[s];
+    case KNIGHT :
+        return KnightMagics[s];
+    case KNIGHT_TO :
+        return KnightToMagics[s];
+    default :
+        sf_unreachable();
+    }
+}
 
 using SquareBB     = std::array<Bitboard, SQUARE_NB>;
 using SquarePairBB = std::array<SquareBB, SQUARE_NB>;
@@ -290,44 +311,54 @@ sf_always_inline constexpr Bitboard attacks_bb(PieceType pt, Square s, Color c =
         return PseudoAttacks[c == WHITE ? PAWN_TO - 1 : PAWN_TO][s];
 }
 
-// Split rank/file lookup for rook and cannon attacks while pairing rook and
-// cannon entries in the same cache line.
+// Split rank/file lookup for rook and cannon attacks.
 struct alignas(64) SliderMagic {
 #ifdef USE_PEXT
-    Bitboard                       fileMask;         // Inner 8 squares of the file (ranks 1..8)
-    Bitboard                       pseudoAttacks;    // Rook attacks on an empty board
-    const MultiArray<u32, 256, 2>* fileAttacks;      // Pre-gapped for rank bits, ROOK or CANNON
-    const MultiArray<u8, 128, 2>*  rankAttacks;      // 8-bit rank attacks, ROOK or CANNON
-    u8                             fileShift;        // Bits of fileMask in lower 64-bit word
-    u8                             rankOccShift;     // Bit shift to extract 7 inner rank bits
-    u8                             rankAttackShift;  // Rank index (gap offset in fileAttacks)
-    u8                             attackShift;      // Bits of pseudoAttacks in lower 64-bit word
+    Bitboard                       fileMask;
+    Bitboard                       pseudoAttacks;
+    const MultiArray<u32, 256, 2>* fileAttacks;
+    const MultiArray<u8, 128, 2>*  rankAttacks;
+    u8                             fileShift;
+    u8                             rankOccShift;
+    u8                             rankAttackShift;
+    u8                             attackShift;
 
     template<PieceType Pt>
     sf_always_inline Bitboard attack_bb(Square s, Bitboard occupied) const {
         static_assert(Pt == ROOK || Pt == CANNON);
-        const u64 lo = u64(occupied);
-        const u64 hi = u64(occupied >> 64);
-
-        // Extract file and rank occupancies in parallel: the 7 inner squares of every rank
-        // (files B..H) never cross the 64-bit boundary (ranks 0..6 in lo, ranks 7..9 in hi).
+        const u64 lo   = u64(occupied);
+        const u64 hi   = u64(occupied >> 64);
         const u32 fidx = u32(pext(occupied, fileMask, fileShift));
         const u32 ridx = u32((((s >= SQ_A7) ? hi : lo) >> rankOccShift) & 0x7F);
-
-        // Merge rank attacks into the gap left by fileAttacks and deposit both with one pdep pair.
-        const u64 att = (*fileAttacks)[fidx][Pt == CANNON]
-                      | (u64((*rankAttacks)[ridx][Pt == CANNON]) << rankAttackShift);
+        const u64 att  = (*fileAttacks)[fidx][Pt == CANNON]
+                       | (u64((*rankAttacks)[ridx][Pt == CANNON]) << rankAttackShift);
         return (Bitboard(_pdep_u64(att >> attackShift, u64(pseudoAttacks >> 64))) << 64)
              | _pdep_u64(att, u64(pseudoAttacks));
+    }
+
+    sf_always_inline std::pair<Bitboard, Bitboard> attack_bb_both(Square   s,
+                                                                  Bitboard occupied) const {
+        const u64   lo       = u64(occupied);
+        const u64   hi       = u64(occupied >> 64);
+        const u32   fidx     = u32(pext(occupied, fileMask, fileShift));
+        const u32   ridx     = u32((((s >= SQ_A7) ? hi : lo) >> rankOccShift) & 0x7F);
+        const auto& filePair = (*fileAttacks)[fidx];
+        const auto& rankPair = (*rankAttacks)[ridx];
+        const u64   attR     = filePair[0] | (u64(rankPair[0]) << rankAttackShift);
+        const u64   attC     = filePair[1] | (u64(rankPair[1]) << rankAttackShift);
+        const u64   pLo      = u64(pseudoAttacks);
+        const u64   pHi      = u64(pseudoAttacks >> 64);
+        return {(Bitboard(_pdep_u64(attR >> attackShift, pHi)) << 64) | _pdep_u64(attR, pLo),
+                (Bitboard(_pdep_u64(attC >> attackShift, pHi)) << 64) | _pdep_u64(attC, pLo)};
     }
 #else
     using PairBB = std::array<Bitboard, 2>;
 
-    Bitboard      fileMask;      // Inner 8 squares of the file (ranks 1..8)
-    u64           fileMagic;     // Packs the 8 disjoint file bits into bits 56..63
-    const PairBB* rankAttacks;   // Direct rank bitboards for this square, ROOK or CANNON
-    const PairBB* fileAttacks;   // Direct file bitboards for this square, ROOK or CANNON
-    u8            rankOccShift;  // Bit shift to extract 7 inner rank bits
+    Bitboard      fileMask;
+    u64           fileMagic;
+    const PairBB* rankAttacks;
+    const PairBB* fileAttacks;
+    u8            rankOccShift;
 
     template<PieceType Pt>
     sf_always_inline Bitboard attack_bb(Square s, Bitboard occupied) const {
@@ -335,12 +366,20 @@ struct alignas(64) SliderMagic {
         const u64 lo   = u64(occupied);
         const u64 hi   = u64(occupied >> 64);
         const u32 ridx = u32((((s >= SQ_A7) ? hi : lo) >> rankOccShift) & 0x7F);
-
-        // For every file in 0..8, the 8 inner bits in lo and hi are disjoint and have
-        // 8 distinct residues mod 8, so one 64-bit multiply packs them without carry.
         const u32 fidx =
           u32((((lo & u64(fileMask)) | (hi & u64(fileMask >> 64))) * fileMagic) >> 56);
         return rankAttacks[ridx][Pt == CANNON] | fileAttacks[fidx][Pt == CANNON];
+    }
+
+    sf_always_inline std::pair<Bitboard, Bitboard> attack_bb_both(Square   s,
+                                                                  Bitboard occupied) const {
+        const u64 lo   = u64(occupied);
+        const u64 hi   = u64(occupied >> 64);
+        const u32 ridx = u32((((s >= SQ_A7) ? hi : lo) >> rankOccShift) & 0x7F);
+        const u32 fidx =
+          u32((((lo & u64(fileMask)) | (hi & u64(fileMask >> 64))) * fileMagic) >> 56);
+        return {rankAttacks[ridx][0] | fileAttacks[fidx][0],
+                rankAttacks[ridx][1] | fileAttacks[fidx][1]};
     }
 #endif
 };
