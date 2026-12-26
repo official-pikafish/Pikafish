@@ -38,12 +38,10 @@ class FullThreats {
     // Number of feature dimensions
     static constexpr IndexType Dimensions = 45547;
 
-    // Number of rows in memory: every physical threat has a block of four rows for the two
-    // perspectives and the two mirror orientations, so flipping perspective is a bit flip of the
-    // row address (RowLists::turn()). Odd blocks swap the mirror halves to spread cache sets.
-    // Self-mirrored threats duplicate rows, and perspective-asymmetric threats fill empty slots
-    // with Dimensions (loaded as zero rows). Returns the features of all rows, RowCount numbers.
-    static constexpr IndexType RowCount = 48556;
+    // Each threat has a 4-row block for the two perspectives and mirror orientations,
+    // so switching perspective is a bit flip of the row address (RowLists::turn()).
+    // Unused slots hold Dimensions (loaded as zero rows).
+    static constexpr IndexType RowCount = 54132;
     static std::vector<u16>    features_of_rows();
 
     // Maximum number of simultaneously active features.
