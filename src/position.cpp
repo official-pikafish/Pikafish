@@ -402,29 +402,50 @@ string Position::fen() const {
 template<Color c>
 void Position::update_blockers() const {
 
-    Square ksq             = king_square(c);
-    st->blockersForKing[c] = 0;
-    st->pinners[~c]        = 0;
+    const Square   ksq       = king_square(c);
+    const Bitboard rookLines = attacks_bb(ROOK, ksq);
+    const Bitboard themBB    = pieces(~c);
+    const Bitboard usBB      = pieces(c);
+    const Bitboard allPieces = pieces();
 
-    // Snipers are pieces that attack 's' when a piece and other pieces are removed
-    Bitboard snipers   = ((attacks_bb(ROOK, ksq) & (pieces(ROOK) | pieces(CANNON) | pieces(KING)))
-                          | (attacks_bb(KNIGHT, ksq) & pieces(KNIGHT)))
-                       & pieces(~c);
-    Bitboard occupancy = pieces() ^ (snipers & ~pieces(CANNON));
+    Bitboard blockers = 0;
+    Bitboard pinners  = 0;
 
-    while (snipers)
+    // Non-cannon snipers (rooks, enemy king, knights)
+    Bitboard nonCannonSnipers =
+      ((rookLines & pieces(ROOK, KING)) | (attacks_bb(KNIGHT, ksq) & pieces(KNIGHT))) & themBB;
+    const Bitboard occupancy = allPieces ^ nonCannonSnipers;
+
+    while (nonCannonSnipers)
     {
-        Square   sniperSq = pop_lsb(snipers);
-        bool     isCannon = type_of(piece_on(sniperSq)) == CANNON;
-        Bitboard b = between_bb(ksq, sniperSq) & (isCannon ? pieces() ^ sniperSq : occupancy);
+        const Square   sniperSq = pop_lsb(nonCannonSnipers);
+        const Bitboard b        = between_bb(ksq, sniperSq) & occupancy;
 
-        if (b && ((!isCannon && !more_than_one(b)) || (isCannon && popcount(b) == 2)))
+        if (b && !more_than_one(b))
         {
-            st->blockersForKing[c] |= b;
-            if (b & pieces(c))
-                st->pinners[~c] |= sniperSq;
+            blockers |= b;
+            if (b & usBB)
+                pinners |= sniperSq;
         }
     }
+
+    // Cannon snipers require two pieces strictly between ksq and sniperSq
+    Bitboard cannonSnipers = rookLines & pieces(CANNON) & themBB;
+    while (cannonSnipers)
+    {
+        const Square   sniperSq = pop_lsb(cannonSnipers);
+        const Bitboard b        = (between_bb(ksq, sniperSq) ^ sniperSq) & allPieces;
+
+        if (popcount(b) == 2)
+        {
+            blockers |= b;
+            if (b & usBB)
+                pinners |= sniperSq;
+        }
+    }
+
+    st->blockersForKing[c] = blockers;
+    st->pinners[~c]        = pinners;
 }
 
 
