@@ -201,13 +201,14 @@ Move* generate(const Position& pos, Move* moveList) {
     static_assert(Type != ALL, "Unsupported type in generate()");
     assert((Type == EVASIONS) == bool(pos.checkers()));
 
+    pos.ensure_check_info();
+
     const Color  us     = pos.side_to_move();
     const Square ksq    = pos.king_square(us);
     Bitboard     target = Type == EVASIONS ? ~pos.pieces(us)
                         : Type == CAPTURES ? pos.pieces(~us)
                                            : ~pos.pieces();  // QUIETS
 
-    pos.ensure_extra_bitboards();
     Bitboard constrained = pos.blockers_for_king(us);
     if constexpr (Type == EVASIONS)
     {

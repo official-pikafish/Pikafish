@@ -114,9 +114,9 @@ class Position {
 
     // Checking
     Bitboard checkers() const;
-    void     ensure_extra_bitboards() const;
     Bitboard blockers_for_king(Color c) const;
     Bitboard check_squares(PieceType pt) const;
+    void     ensure_check_info() const;
     Bitboard pinners(Color c) const;
 
     // Attacks to/from a given square
@@ -150,6 +150,7 @@ class Position {
     // Accessing hash keys
     Key key() const;
     Key prefetch_key(Move m) const;
+    Key key_after(Move m) const;
     Key pawn_key() const;
     Key minor_piece_key() const;
     Key defender_piece_key() const;
@@ -177,9 +178,10 @@ class Position {
    private:
     // Initialization helpers (used while setting up a position)
     void set_state() const;
-    void set_extra_bitboards() const;
-    void compute_extra_bitboards() const;
+    void clear_extra_bitboards() const;
+    void compute_check_info() const;
     void compute_threats() const;
+    bool gives_special_check(Move m) const;
 
     // Other helpers
 #ifndef USE_AVX2
@@ -302,9 +304,18 @@ inline Bitboard Position::threats_by(PieceType pt) const {
 
 inline Bitboard Position::checkers() const { return st->checkersBB; }
 
-inline void Position::ensure_extra_bitboards() const {
+// Blockers, pinners and check squares are computed on demand like the threats, since most nodes
+// return before they look at a move. generate() and legal() see to it, so they are there for every
+// move that has been generated or tested. A rook on the king's square always attacks something:
+// an empty set of squares means that they have not been computed yet.
+inline void Position::ensure_check_info() const {
     if (!st->checkSquares[ROOK])
-        compute_extra_bitboards();
+        compute_check_info();
+}
+
+inline void Position::clear_extra_bitboards() const {
+    st->checkSquares[ROOK]  = 0;
+    st->threats[ALL_PIECES] = 0;
 }
 
 inline Bitboard Position::blockers_for_king(Color c) const {
@@ -366,31 +377,16 @@ inline bool Position::gives_check(Move m) const {
         return bool((u64(b >> (int(s) & 64)) >> (int(s) & 63)) & 1);
     };
 
-    ensure_extra_bitboards();
-
     const Square    from      = m.from_sq();
-    const Square    to        = m.to_sq();
     const PieceType pt        = type_of(moved_piece(m));
-    const bool      isBlocker = test(st->blockersForKing[~sideToMove], from);
-    const bool      facesKing = test(st->checkSquares[ROOK], from);
+    const bool      isBlocker = test(blockers_for_king(~sideToMove), from);
+    const bool      facesKing = test(check_squares(ROOK), from);
 
     // Most moves neither uncover an attack nor move a cannon facing the enemy king.
     if (!(isBlocker | (facesKing & (pt == CANNON))))
-        return test(st->checkSquares[pt], to);
+        return test(check_squares(pt), m.to_sq());
 
-    const Square ksq = king_square(~sideToMove);
-
-    // Direct check (a cannon aligned with the enemy king needs a screen via capture)
-    if (pt == CANNON && facesKing && Attacks::aligned(from, to, ksq))
-    {
-        if (capture(m) && (Attacks::ray_pass_bb(ksq, from) & to))
-            return true;
-    }
-    else if (test(st->checkSquares[pt], to))
-        return true;
-
-    // Discovered check
-    return isBlocker && (!Attacks::aligned(from, to, ksq) || capture(m));
+    return gives_special_check(m);
 }
 
 inline void Position::put_piece(Piece pc, Square s) {

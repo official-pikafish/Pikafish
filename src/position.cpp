@@ -285,13 +285,9 @@ std::optional<PositionSetError> Position::set(const string& fenStr) {
 }
 
 
-// Invalidates lazy extra bitboards and threats so they are computed on demand.
-void Position::set_extra_bitboards() const {
-    st->checkSquares[ROOK]  = 0;
-    st->threats[ALL_PIECES] = 0;
-}
-
-void Position::compute_extra_bitboards() const {
+// Computes blockers, pinners and where stm can give check. Called on demand
+// by ensure_check_info().
+void Position::compute_check_info() const {
 
     update_blockers<WHITE>();
     update_blockers<BLACK>();
@@ -316,6 +312,7 @@ void Position::compute_extra_bitboards() const {
 }
 
 
+// Computes the squares threatened by ~stm. Called on demand by threats_by().
 void Position::compute_threats() const {
 
     const Bitboard occ  = pieces() ^ pieces(sideToMove, KING);
@@ -353,7 +350,7 @@ void Position::set_state() const {
     st->checkersBB = checkers_to(~sideToMove, king_square(sideToMove));
     st->move       = Move::none();
 
-    set_extra_bitboards();
+    clear_extra_bitboards();
 
     for (Bitboard b = pieces(); b;)
     {
@@ -511,15 +508,14 @@ bool Position::legal(Move m) const {
     else if (!(attacks_bb(type_of(pc), from, pieces()) & to))
         return false;
 
+    ensure_check_info();
+
     Bitboard occupied = (pieces() ^ from) | to;
 
     // If the moving piece is a king, check whether the destination square is
     // attacked by the opponent.
     if (type_of(piece_on(from)) == KING)
         return !(to & threats_by(ALL_PIECES));
-
-    if (!checkers())
-        ensure_extra_bitboards();
 
     // Moving an unpinned piece cannot expose an attack.
     if (!checkers() && !(blockers_for_king(us) & from))
@@ -533,6 +529,30 @@ bool Position::legal(Move m) const {
 
     // A non-king move is legal if the king is not under attack after the move.
     return !(checkers_to(~us, king_square(us), occupied) & ~square_bb(to));
+}
+
+
+// The rare cases of gives_check(): moves of a piece that blocks a line to the enemy king,
+// or a cannon on the same file or rank as the enemy king
+bool Position::gives_special_check(Move m) const {
+
+    Square from = m.from_sq();
+    Square to   = m.to_sq();
+    Square ksq  = king_square(~sideToMove);
+
+    PieceType pt = type_of(moved_piece(m));
+
+    // Direct check (a cannon aligned with the enemy king needs a screen via capture)
+    if (pt == CANNON && (check_squares(ROOK) & from) && aligned(from, to, ksq))
+    {
+        if (capture(m) && (ray_pass_bb(ksq, from) & to))
+            return true;
+    }
+    else if (check_squares(pt) & to)
+        return true;
+
+    // Discovered check
+    return (blockers_for_king(~sideToMove) & from) && (!aligned(from, to, ksq) || capture(m));
 }
 
 
@@ -628,7 +648,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // Update hash key
     k ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
     // Update the key with the final value
-    st->key = k;
+    st->key = dirties.key = k;
 
     // If the moving piece is a pawn, update pawn hash key.
     if (type_of(pc) == PAWN)
@@ -665,8 +685,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     st->checkersBB = givesCheck ? checkers_to(us, king_square(them)) : Bitboard(0);
     assert(givesCheck == bool(checkers_to(us, king_square(them))));
 
-    // Update king attacks used for fast check detection
-    set_extra_bitboards();
+    clear_extra_bitboards();
 
     st->piecePlacement = pack_pieces(board);
 
@@ -1183,6 +1202,35 @@ Key Position::prefetch_key(Move m) const {
     return adjust_key60<true>(k);
 }
 
+// Returns the exact key of the position after a move, matching do_move() + key() + undo_move().
+Key Position::key_after(Move m) const {
+    const Square from     = m.from_sq();
+    const Square to       = m.to_sq();
+    const Piece  pc       = piece_on(from);
+    const Piece  captured = piece_on(to);
+    Key          k = st->key ^ Zobrist::side ^ Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to]
+                   ^ Zobrist::psq[pc][from];
+
+    const Key filterMask =
+      (filter[k] || ((k ^ st->key) & (BloomFilter::FILTER_SIZE - 1)) == 0) ? make_key(14) << 1 : 0;
+
+    if (captured)
+        return k ^ filterMask;
+
+    int r60 = st->rule60;
+    if (r60 >= 13)
+    {
+        if ((st->check10[sideToMove] < 10 || !gives_check(m))
+            && (st->check10[~sideToMove] <= 10 || !st->checkersBB))
+            ++r60;
+
+        if (r60 >= 14)
+            k ^= make_key((r60 - 14) / 8) << 1;
+    }
+
+    return k ^ filterMask;
+}
+
 
 // Used to do a "null move": it flips
 // the side to move without executing any move on the board.
@@ -1210,7 +1258,7 @@ void Position::do_null_move() {
 
     sideToMove = ~sideToMove;
 
-    set_extra_bitboards();
+    clear_extra_bitboards();
 
     assert(pos_is_ok());
 }
@@ -1606,7 +1654,7 @@ u16 Position::chased(Color c) {
 
     u16 chase = 0;
 
-    ensure_extra_bitboards();
+    ensure_check_info();
     std::swap(c, sideToMove);
 
     // King and pawn can legally perpetual chase
