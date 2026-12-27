@@ -248,7 +248,6 @@ class K6H4 {
 
     // Maximum number of simultaneously active features.
     static constexpr IndexType MaxActiveDimensions = 32;
-    using IndexList                                = ValueList<u16, MaxActiveDimensions>;
     using DiffType                                 = DirtyPiece;
 
     // Returns whether the middle mirror is required.
@@ -261,13 +260,14 @@ class K6H4 {
     // on some square
     static IndexType make_index(Color perspective, Square s, Piece pc, int bucket, bool mirror);
 
-    // Get a list of indices for recently changed features
-    static void append_changed_indices(Color           perspective,
-                                       int             bucket,
-                                       bool            mirror,
-                                       const DiffType& diff,
-                                       IndexList&      removed,
-                                       IndexList&      added);
+    // List the rows of recently changed features, the other way round if the last move is taken back
+    static void list_changed_rows(Color             perspective,
+                                  int               bucket,
+                                  bool              mirror,
+                                  const DiffType&   diff,
+                                  const WeightType* weights,
+                                  RowLists&         lists,
+                                  bool              takeBack);
 
     // Returns whether the change stored in this DirtyPiece means
     // that a full accumulator refresh is required.

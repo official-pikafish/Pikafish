@@ -103,8 +103,10 @@ sf_always_inline IndexType FullThreats::make_index(
     return ThreatOffsets[attacker][from][to][attacked];
 }
 
-// Get a list of indices for active features in ascending order
-void FullThreats::append_active_indices(Color perspective, const Position& pos, IndexList& active) {
+void FullThreats::list_active_rows(Color                   perspective,
+                                   const Position&         pos,
+                                   const ThreatWeightType* weights,
+                                   RowLists&               lists) {
     const Square ksq  = pos.king_square(perspective);
     const Square oksq = pos.king_square(~perspective);
     auto& [_, mirror] = K6H4::KingBuckets[ksq][oksq][K6H4::requires_mid_mirror(pos, perspective)];
@@ -124,7 +126,7 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos, 
         {
             IndexType index = make_index(perspective, dirty.pc(), dirty.pc_sq(),
                                          dirty.threatened_sq(), dirty.threatened_pc(), mirror);
-            active.push_back_if_lt(index, Dimensions);
+            lists.push(RowLists::row(weights, index), true, index < Dimensions);
         }
     } while (bb);
 #else
@@ -144,47 +146,38 @@ void FullThreats::append_active_indices(Color perspective, const Position& pos, 
             Piece     attacked = pos.piece_on(to);
             IndexType index    = make_index(perspective, attacker, from, to, attacked, mirror);
 
-            active.push_back_if_lt(index, Dimensions);
+            lists.push(RowLists::row(weights, index), true, index < Dimensions);
         }
     }
 #endif
 }
 
-// Get a list of indices for recently changed features
-void FullThreats::append_changed_indices(Color                   perspective,
-                                         bool                    mirror,
-                                         const DiffType&         diff,
-                                         IndexList&              removed,
-                                         IndexList&              added,
-                                         const ThreatWeightType* prefetchBase,
-                                         IndexType               prefetchStride) {
+void FullThreats::list_changed_rows(Color                   perspective,
+                                    bool                    mirror,
+                                    const DiffType&         diff,
+                                    const ThreatWeightType* weights,
+                                    RowLists&               lists,
+                                    bool                    takeBack) {
     for (const auto& dirty : diff.list)
     {
         auto attacker = dirty.pc();
         auto attacked = dirty.threatened_pc();
         auto from     = dirty.pc_sq();
         auto to       = dirty.threatened_sq();
-        auto add      = dirty.add();
 
-        auto&     insert = add ? added : removed;
-        IndexType index  = make_index(perspective, attacker, from, to, attacked, mirror);
+        IndexType index = make_index(perspective, attacker, from, to, attacked, mirror);
 
-        if (prefetchBase)
-            prefetch_row(prefetchBase, index, prefetchStride);
-        insert.push_back_if_lt(index, Dimensions);
+        lists.push(RowLists::fetched_row(weights, index), dirty.add() != takeBack,
+                   index < Dimensions);
     }
 }
 
-void FullThreats::append_changed_indices_both(bool                    white_mirror,
-                                              bool                    black_mirror,
-                                              const DiffType&         diff,
-                                              IndexList&              white_removed,
-                                              IndexList&              white_added,
-                                              IndexList&              black_removed,
-                                              IndexList&              black_added,
-                                              const ThreatWeightType* prefetchBase,
-                                              IndexType               prefetchStride) {
-
+void FullThreats::list_changed_rows_both(bool                    white_mirror,
+                                         bool                    black_mirror,
+                                         const DiffType&         diff,
+                                         const ThreatWeightType* weights,
+                                         RowLists&               white_lists,
+                                         RowLists&               black_lists) {
     for (const auto& dirty : diff.list)
     {
         const Piece  attacker = dirty.pc();
@@ -193,20 +186,13 @@ void FullThreats::append_changed_indices_both(bool                    white_mirr
         const Square to       = dirty.threatened_sq();
         const bool   add      = dirty.add();
 
-        auto& white_insert = add ? white_added : white_removed;
-        auto& black_insert = add ? black_added : black_removed;
-
         const IndexType white_index = make_index(WHITE, attacker, from, to, attacked, white_mirror);
         const IndexType black_index = make_index(BLACK, attacker, from, to, attacked, black_mirror);
 
-        if (prefetchBase)
-        {
-            prefetch_row(prefetchBase, white_index, prefetchStride);
-            prefetch_row(prefetchBase, black_index, prefetchStride);
-        }
-
-        white_insert.push_back_if_lt(white_index, Dimensions);
-        black_insert.push_back_if_lt(black_index, Dimensions);
+        white_lists.push(RowLists::fetched_row(weights, white_index), add,
+                         white_index < Dimensions);
+        black_lists.push(RowLists::fetched_row(weights, black_index), add,
+                         black_index < Dimensions);
     }
 }
 

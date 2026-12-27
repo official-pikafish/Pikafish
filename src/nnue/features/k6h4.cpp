@@ -64,20 +64,25 @@ IndexType K6H4::make_index(Color perspective, Square s, Piece pc, int bucket, bo
     return PSQOffsets[pc][s] + PS_NB * bucket;
 }
 
-// Get a list of indices for recently changed features
-void K6H4::append_changed_indices(Color           perspective,
-                                  int             bucket,
-                                  bool            mirror,
-                                  const DiffType& diff,
-                                  IndexList&      removed,
-                                  IndexList&      added) {
-    removed.push_back(make_index(perspective, diff.from, diff.pc, bucket, mirror));
+void K6H4::list_changed_rows(Color             perspective,
+                             int               bucket,
+                             bool              mirror,
+                             const DiffType&   diff,
+                             const WeightType* weights,
+                             RowLists&         lists,
+                             bool              takeBack) {
+    const auto push = [&](Square s, Piece pc, bool add) {
+        lists.push(RowLists::fetched_row(weights, make_index(perspective, s, pc, bucket, mirror)),
+                   add != takeBack);
+    };
+
+    push(diff.from, diff.pc, false);
 
     if (diff.to != SQ_NONE)
-        added.push_back(make_index(perspective, diff.to, diff.pc, bucket, mirror));
+        push(diff.to, diff.pc, true);
 
     if (diff.remove_sq != SQ_NONE)
-        removed.push_back(make_index(perspective, diff.remove_sq, diff.remove_pc, bucket, mirror));
+        push(diff.remove_sq, diff.remove_pc, false);
 }
 
 int K6H4::block(const Position& pos, Color perspective) {
