@@ -18,6 +18,8 @@
 #ifndef NNUE_FEATURES_FULL_THREATS_INCLUDED
 #define NNUE_FEATURES_FULL_THREATS_INCLUDED
 
+#include <vector>
+
 #include "../../misc.h"
 #include "../../types.h"
 #include "../nnue_common.h"
@@ -35,6 +37,14 @@ class FullThreats {
 
     // Number of feature dimensions
     static constexpr IndexType Dimensions = 45547;
+
+    // Number of rows in memory: every physical threat has a block of four rows for the two
+    // perspectives and the two mirror orientations, so flipping perspective is a bit flip of the
+    // row address (RowLists::turn()). Odd blocks swap the mirror halves to spread cache sets.
+    // Self-mirrored threats duplicate rows, and perspective-asymmetric threats fill empty slots
+    // with Dimensions (loaded as zero rows). Returns the features of all rows, RowCount numbers.
+    static constexpr IndexType RowCount = 48556;
+    static std::vector<u16>    features_of_rows();
 
     // Maximum number of simultaneously active features.
     static constexpr IndexType MaxActiveDimensions = 83;
@@ -62,30 +72,20 @@ class FullThreats {
     };
     // clang-format on
 
-    static IndexType
-    make_index(Color perspective, Piece attkr, Square from, Square to, Piece attkd, bool mirror);
-
     // List the rows of all active features, as rows to add
     static void list_active_rows(Color                   perspective,
                                  const Position&         pos,
                                  const ThreatWeightType* weights,
                                  RowLists&               lists);
 
-    // List the rows of recently changed features, for one perspective or for both. The other way
-    // round if the last move is taken back.
+    // List the rows of recently changed features. The other way round if the last move is taken
+    // back.
     static void list_changed_rows(Color                   perspective,
                                   bool                    mirror,
                                   const DiffType&         diff,
                                   const ThreatWeightType* weights,
                                   RowLists&               lists,
                                   bool                    takeBack);
-
-    static void list_changed_rows_both(bool                    white_mirror,
-                                       bool                    black_mirror,
-                                       const DiffType&         diff,
-                                       const ThreatWeightType* weights,
-                                       RowLists&               white_lists,
-                                       RowLists&               black_lists);
 };
 
 }  // namespace Stockfish::Eval::NNUE::Features

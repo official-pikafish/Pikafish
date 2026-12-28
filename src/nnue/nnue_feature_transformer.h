@@ -26,6 +26,8 @@
 #include <cstring>
 #include <iosfwd>
 #include <iterator>
+#include <numeric>
+#include <vector>
 
 #include "../position.h"
 #include "../types.h"
@@ -82,11 +84,11 @@ class FeatureTransformer {
     static constexpr IndexType PsqDimensions         = PSQFeatureSet::Dimensions;
     static constexpr IndexType InputDimensions       = PsqDimensions + ThreatInputDimensions;
     static constexpr IndexType OutputDimensions      = HalfDimensions;
-    static constexpr IndexType ThreatWeightSize      = ThreatInputDimensions * HalfDimensions;
+    static constexpr IndexType ThreatRows            = ThreatFeatureSet::RowCount;
 
     using BiasesArray       = std::array<BiasType, HalfDimensions>;
     using WeightArray       = std::array<WeightType, HalfDimensions * PsqDimensions>;
-    using ThreatWeightArray = std::array<ThreatWeightType, ThreatWeightSize>;
+    using ThreatWeightArray = std::array<ThreatWeightType, ThreatRows * HalfDimensions>;
 
     // Size of forward propagation buffer
     static constexpr usize BufferSize = OutputDimensions * sizeof(OutputType);
@@ -128,34 +130,84 @@ class FeatureTransformer {
              ^ (OutputDimensions * 2);
     }
 
-    void permute_weights() {
-        permute<16, PackusEpi16Order>(biases);
+    template<usize N>
+    static void arrange_biases(std::array<BiasType, N>& values) {
+        permute<16, PackusEpi16Order>(values);
+    }
 
-        // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
-        // step, so we don't need to permute the weights at all. But maddubs wants
-        // unsigned weights: store them with an offset of 128.
+    // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
+    // step, so we don't need to permute the weights at all. But maddubs wants
+    // unsigned weights: store them with an offset of 128.
+    template<typename T, usize N>
+    static void arrange_weights(std::array<T, N>& values) {
 #if !defined(USE_PAIRED_WIDENING_ADD)
-        permute<8, PackusEpi16Order>(weights);
-        permute<8, PackusEpi16Order>(threatWeights);
+        permute<8, PackusEpi16Order>(values);
 #else
-        for (auto& weight : weights)
-            weight ^= -128;
-        for (auto& weight : threatWeights)
-            weight ^= -128;
+        for (auto& value : values)
+            value ^= -128;
 #endif
+    }
+
+    // Reads the weights of one kind of features and puts every row where it belongs
+    template<typename FeatureSet>
+    static void read_rows(std::istream& stream, ThreatWeightType* rows) {
+        const auto  features = FeatureSet::features_of_rows();
+        const usize count    = features.size();
+
+        std::vector<usize> rowOf(FeatureSet::Dimensions, count);
+        for (usize row = count; row-- > 0;)
+            if (features[row] < FeatureSet::Dimensions)
+                rowOf[features[row]] = row;
+
+        // Some features have several rows, others none
+        std::array<ThreatWeightType, HalfDimensions> unused;
+        for (const usize row : rowOf)
+            read_little_endian(stream, row < count ? &rows[row * HalfDimensions] : unused.data(),
+                               HalfDimensions);
+
+        for (usize row = 0; row < count; ++row)
+        {
+            if (features[row] == FeatureSet::Dimensions)
+                std::fill_n(&rows[row * HalfDimensions], HalfDimensions, ThreatWeightType(0));
+            else if (rowOf[features[row]] != row)
+                std::copy_n(&rows[rowOf[features[row]] * HalfDimensions], HalfDimensions,
+                            &rows[row * HalfDimensions]);
+        }
     }
 
     // Read network parameters
     bool read_parameters(std::istream& stream) {
         read_little_endian(stream, biases.data(), HalfDimensions);
 
-        read_little_endian(stream, threatWeights.data(), ThreatWeightSize);
+        read_rows<ThreatFeatureSet>(stream, threatWeights.data());
 
         read_little_endian(stream, weights.data(), weights.size());
 
-        permute_weights();
+        arrange_biases(biases);
+        arrange_weights(weights);
+        arrange_weights(threatWeights);
 
         return !stream.fail();
+    }
+
+    // Tells how the parameters lie in memory: what becomes of a few known values when they are
+    // loaded, and the order of the rows
+    static usize get_layout_hash() {
+        std::array<BiasType, 64>    someBiases{};
+        std::array<WeightType, 128> someWeights{};
+        std::iota(someBiases.begin(), someBiases.end(), BiasType(0));
+        std::iota(someWeights.begin(), someWeights.end(), WeightType(0));
+        arrange_biases(someBiases);
+        arrange_weights(someWeights);
+
+        usize h = get_raw_data_hash(someBiases);
+        hash_combine(h, get_raw_data_hash(someWeights));
+
+        const auto features = ThreatFeatureSet::features_of_rows();
+        hash_combine(h, hash_bytes(reinterpret_cast<const char*>(features.data()),
+                                   features.size() * sizeof(features[0])));
+
+        return h;
     }
 
     usize get_content_hash() const {
@@ -365,7 +417,11 @@ class FeatureTransformer {
    public:
     alignas(CacheLineSize) BiasesArray biases;
     alignas(CacheLineSize) WeightArray weights;
-    alignas(CacheLineSize) ThreatWeightArray threatWeights;
+
+    // Blocks of four rows are aligned for RowLists::turn().
+    static_assert(ThreatFeatureSet::RowCount % 4 == 0);
+
+    alignas(4 * HalfDimensions) ThreatWeightArray threatWeights;
 };
 
 }  // namespace Stockfish::Eval::NNUE

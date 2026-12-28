@@ -49,14 +49,11 @@ void update_accumulator_incremental(Color                     perspective,
                                     const AccumulatorState&   computed);
 
 void update_accumulator_incremental_both(const FeatureTransformer& featureTransformer,
-                                         int                       white_bucket,
-                                         bool                      white_mirror,
-                                         int                       black_bucket,
-                                         bool                      black_mirror,
-                                         int                       whiteBlock,
-                                         int                       blackBlock,
-                                         AccumulatorState&         target_state,
-                                         const AccumulatorState&   computed);
+                                         const int (&bucket)[COLOR_NB],
+                                         const bool (&mirror)[COLOR_NB],
+                                         const int (&psqBlock)[COLOR_NB],
+                                         AccumulatorState&       target_state,
+                                         const AccumulatorState& computed);
 
 void update_accumulator_refresh_cache(Color                     perspective,
                                       const FeatureTransformer& featureTransformer,
@@ -199,23 +196,24 @@ void AccumulatorStack::forward_update_incremental_both(const Position&          
 
     auto [white_bucket, white_mirror] = PSQFeatureSet::make_king_bucket(WHITE, pos);
     auto [black_bucket, black_mirror] = PSQFeatureSet::make_king_bucket(BLACK, pos);
-    const int   whiteBlock            = PSQFeatureSet::block(pos, WHITE);
-    const int   blackBlock            = PSQFeatureSet::block(pos, BLACK);
+    const int   bucket[COLOR_NB]      = {white_bucket, black_bucket};
+    const bool  mirror[COLOR_NB]      = {white_mirror, black_mirror};
+    const int   psqBlock[COLOR_NB]    = {PSQFeatureSet::block(pos, WHITE),
+                                         PSQFeatureSet::block(pos, BLACK)};
     const usize shared_begin          = std::max(white_begin, black_begin);
 
     // Catch up the lagging perspective, then traverse the common suffix once.
     for (usize next = white_begin + 1; next <= shared_begin; ++next)
-        update_accumulator_incremental<true>(WHITE, featureTransformer, white_bucket, white_mirror,
-                                             whiteBlock, accumulators[next],
+        update_accumulator_incremental<true>(WHITE, featureTransformer, bucket[WHITE],
+                                             mirror[WHITE], psqBlock[WHITE], accumulators[next],
                                              accumulators[next - 1]);
     for (usize next = black_begin + 1; next <= shared_begin; ++next)
-        update_accumulator_incremental<true>(BLACK, featureTransformer, black_bucket, black_mirror,
-                                             blackBlock, accumulators[next],
+        update_accumulator_incremental<true>(BLACK, featureTransformer, bucket[BLACK],
+                                             mirror[BLACK], psqBlock[BLACK], accumulators[next],
                                              accumulators[next - 1]);
 
     for (usize next = shared_begin + 1; next < size; ++next)
-        update_accumulator_incremental_both(featureTransformer, white_bucket, white_mirror,
-                                            black_bucket, black_mirror, whiteBlock, blackBlock,
+        update_accumulator_incremental_both(featureTransformer, bucket, mirror, psqBlock,
                                             accumulators[next], accumulators[next - 1]);
 
     assert(latest().computed[WHITE]);
@@ -537,38 +535,48 @@ void update_accumulator_incremental(Color                     perspective,
     target_state.computed[perspective] = true;
 }
 
+// First the side of the player who moved: most of the threats that change are those of their own
+// pieces, and the first row of a block is the one for the side of the attacker
 void update_accumulator_incremental_both(const FeatureTransformer& featureTransformer,
-                                         int                       white_bucket,
-                                         bool                      white_mirror,
-                                         int                       black_bucket,
-                                         bool                      black_mirror,
-                                         int                       whiteBlock,
-                                         int                       blackBlock,
-                                         AccumulatorState&         target_state,
-                                         const AccumulatorState&   computed) {
+                                         const int (&bucket)[COLOR_NB],
+                                         const bool (&mirror)[COLOR_NB],
+                                         const int (&psqBlock)[COLOR_NB],
+                                         AccumulatorState&       target_state,
+                                         const AccumulatorState& computed) {
 
     assert(computed.computed[WHITE]);
     assert(computed.computed[BLACK]);
     assert(!target_state.computed[WHITE]);
     assert(!target_state.computed[BLACK]);
 
+    const Color first  = color_of(target_state.dirtyPiece.pc);
+    const Color second = ~first;
+
     const auto* thrWeights = featureTransformer.threatWeights.data();
-    RowLists    white, black;
+    RowLists    lists;
 
-    PSQFeatureSet::list_changed_rows(WHITE, white_bucket, white_mirror, target_state.dirtyPiece,
-                                     featureTransformer.psq_weights(whiteBlock), white, false);
-    PSQFeatureSet::list_changed_rows(BLACK, black_bucket, black_mirror, target_state.dirtyPiece,
-                                     featureTransformer.psq_weights(blackBlock), black, false);
-    ThreatFeatureSet::list_changed_rows_both(white_mirror, black_mirror, target_state.dirtyThreats,
-                                             thrWeights, white, black);
+    // RowLists::turn() works on the addresses
+    assert(reinterpret_cast<std::uintptr_t>(thrWeights) % (4 * RowLists::RowSize) == 0);
 
-    update_accumulator(computed.accumulation[WHITE].data(), target_state.accumulation[WHITE].data(),
-                       white);
-    update_accumulator(computed.accumulation[BLACK].data(), target_state.accumulation[BLACK].data(),
-                       black);
+    ThreatFeatureSet::list_changed_rows(first, mirror[first], target_state.dirtyThreats, thrWeights,
+                                        lists, false);
 
-    target_state.computed[WHITE] = true;
-    target_state.computed[BLACK] = true;
+    const auto removed = lists.removed, added = lists.added;
+    const auto update = [&](Color c) {
+        PSQFeatureSet::list_changed_rows(c, bucket[c], mirror[c], target_state.dirtyPiece,
+                                         featureTransformer.psq_weights(psqBlock[c]), lists, false);
+        update_accumulator(computed.accumulation[c].data(), target_state.accumulation[c].data(),
+                           lists);
+        target_state.computed[c] = true;
+    };
+
+    update(first);
+
+    // The same threats as the other side sees them, and its own rows of the pieces
+    lists.removed = removed;
+    lists.added   = added;
+    lists.turn(mirror[WHITE] == mirror[BLACK]);
+    update(second);
 }
 
 template<usize N>
