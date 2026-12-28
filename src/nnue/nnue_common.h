@@ -123,7 +123,7 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count) 
 // The rows of weights that an update of an accumulator subtracts and adds. Both lists begin in the
 // middle and grow outwards, so that in the end they lie side by side, whatever their sizes are.
 struct RowLists {
-    static constexpr int   MaxRows = 32 + 64;
+    static constexpr int   MaxRows = 32 + 83;
     static constexpr usize RowSize = 1024;
 
     const i8** removed = rows + MaxRows;  // the row listed last

@@ -37,7 +37,7 @@ class FullThreats {
     static constexpr IndexType Dimensions = 45547;
 
     // Maximum number of simultaneously active features.
-    static constexpr IndexType MaxActiveDimensions = 64;
+    static constexpr IndexType MaxActiveDimensions = 83;
     using DiffType                                 = DirtyThreats;
 
     // clang-format off
