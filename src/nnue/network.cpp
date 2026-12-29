@@ -201,12 +201,8 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 }
 
 
-void Network::initialize() { initialized = true; }
-
-
 bool Network::load(std::istream& stream) {
-    initialize();
-
+    initialized = true;
     return read_parameters(stream);
 }
 

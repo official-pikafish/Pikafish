@@ -79,8 +79,6 @@ class Network {
     void load_external(const std::filesystem::path&, const std::filesystem::path&, EvalFile&);
 
    private:
-    void initialize();
-
     bool load(std::istream&);
 
     bool read_header(std::istream&, u32*) const;
