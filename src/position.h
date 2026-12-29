@@ -42,7 +42,7 @@ struct SharedHistories;
 // its previous state when we retract a move. Whenever a move is made on the
 // board (by calling Position::do_move), a StateInfo object must be passed.
 
-struct StateInfo {
+struct alignas(64) StateInfo {
 
     // Copied when making a move
     Key   pawnKey;
@@ -53,17 +53,20 @@ struct StateInfo {
     int   rule60;
     u16   repWindow;
 
-    // Not copied when making a move (will be recomputed anyhow)
-    Key                           key;
-    Bitboard                      checkersBB;
-    Bitboard                      blockersForKing[COLOR_NB];
-    Bitboard                      pinners[COLOR_NB];
-    Bitboard                      checkSquares[PIECE_TYPE_NB];
-    Bitboard                      threats[PIECE_TYPE_NB];
-    Piece                         capturedPiece;
-    Move                          move;
-    std::array<u8, SQUARE_NB / 2> piecePlacement;
+    // Recomputed by every move, but fits in the first cache line
+    Piece capturedPiece;
+
+    // Not copied when making a move (will be recomputed anyhow). A null move keeps the key.
+    alignas(64) Key key;
+    Bitboard checkersBB;
+    Move     move;  // The move that led here, set to Move::none() by a null move
+    Bitboard blockersForKing[COLOR_NB];
+    Bitboard pinners[COLOR_NB];
+    alignas(64) Bitboard checkSquares[PIECE_TYPE_NB];
+    Bitboard threats[PIECE_TYPE_NB];
 };
+
+static_assert(sizeof(StateInfo) == 448 && offsetof(StateInfo, key) == 64);
 
 // This error should be used whenever a position is suspected to be unsupported
 // by the engine. In particular positions that may cause hard errors like segmentation fault.
@@ -182,6 +185,7 @@ class Position {
     void compute_check_info() const;
     void compute_threats() const;
     bool gives_special_check(Move m) const;
+    bool same_placement(int plies) const;
 
     // Other helpers
 #ifndef USE_AVX2

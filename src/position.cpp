@@ -74,24 +74,6 @@ constexpr std::string_view PieceToChar(" RACPNBK racpnbk");
 static constexpr Piece Pieces[] = {W_ROOK, W_ADVISOR, W_CANNON, W_PAWN, W_KNIGHT, W_BISHOP, W_KING,
                                    B_ROOK, B_ADVISOR, B_CANNON, B_PAWN, B_KNIGHT, B_BISHOP, B_KING};
 
-// Pack pieces into nibbles: lower half of the board to even nibbles, upper half to odd nibbles
-template<usize N>
-inline std::array<u8, SQUARE_NB / 2> pack_pieces(const std::array<Piece, N>& arr) {
-    static_assert(N >= SQUARE_NB);
-    std::array<u8, SQUARE_NB / 2> p;
-    int                           k = 0;
-    for (; k + 8 <= SQUARE_NB / 2; k += 8)
-    {
-        u64 a, b;
-        memcpy(&a, &arr[k], 8);
-        memcpy(&b, &arr[k + SQUARE_NB / 2], 8);
-        a |= b << 4;
-        memcpy(&p[k], &a, 8);
-    }
-    for (; k < SQUARE_NB / 2; ++k)
-        p[k] = u8(arr[k]) | (u8(arr[k + SQUARE_NB / 2]) << 4);
-    return p;
-}
 }  // namespace
 
 // Returns an ASCII representation of the position
@@ -374,8 +356,6 @@ void Position::set_state() const {
             }
         }
     }
-
-    st->piecePlacement = pack_pieces(board);
 }
 
 
@@ -686,8 +666,6 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     assert(givesCheck == bool(checkers_to(us, king_square(them))));
 
     clear_extra_bitboards();
-
-    st->piecePlacement = pack_pieces(board);
 
     assert(pos_is_ok());
 
@@ -1246,9 +1224,8 @@ void Position::do_null_move() {
     st                    = &stateInfos[stateIdx];
 
     // Remaining fields are recomputed, invalidated or overwritten below.
-    std::memcpy(st, previousSt, offsetof(StateInfo, blockersForKing));
-    st->piecePlacement = previousSt->piecePlacement;
-    st->move           = previousSt->move;
+    std::memcpy(st, previousSt, offsetof(StateInfo, move));
+    st->move = Move::none();
 
     st->key ^= Zobrist::side;
 
@@ -1769,6 +1746,30 @@ Value Position::detect_chases(int d, int ply) {
 }
 
 
+// Whether the pieces stand as they did some plies ago. Asked to be sure when the keys say so,
+// which is rare. All moves since then are reversible, so they are taken back on a copy of the
+// board.
+sf_never_inline bool Position::same_placement(int plies) const {
+
+    assert(plies <= st->repWindow);
+
+    std::array<Piece, SQUARE_NB> past;
+    std::copy_n(board.data(), SQUARE_NB, past.data());
+
+    for (int i = 0; i < plies; ++i)
+    {
+        const Move m = stateInfos[(stateIdx - i) & (MAX_HIST - 1)].move;
+
+        assert(past[m.from_sq()] == NO_PIECE);
+
+        past[m.from_sq()] = past[m.to_sq()];
+        past[m.to_sq()]   = NO_PIECE;
+    }
+
+    return std::equal(past.begin(), past.end(), board.data());
+}
+
+
 // Tests whether the position may end the game by rule 60, insufficient material, draw repetition,
 // perpetual check repetition or perpetual chase repetition that allows a player to claim a game result.
 bool Position::rule_judge(Value& result, int ply) {
@@ -1790,8 +1791,7 @@ bool Position::rule_judge(Value& result, int ply) {
 
             // Return a score if a position repeats once earlier but strictly
             // after the root, or repeats twice before or at the root.
-            if (stp->key == st->key && stp->piecePlacement == st->piecePlacement
-                && (++cnt == 2 || ply > i))
+            if (stp->key == st->key && same_placement(i) && (++cnt == 2 || ply > i))
             {
                 if (!checkThem && !checkUs)
                 {
@@ -1818,7 +1818,7 @@ bool Position::rule_judge(Value& result, int ply) {
                 {
                     // Not exceeding rule 60 and have the same previous step
                     if (st->rule60 < 120 && previous(1).key == previous(i + 1).key
-                        && previous(1).piecePlacement == previous(i + 1).piecePlacement)
+                        && previous(i).capturedPiece == NO_PIECE && previous(i).move == st->move)
                     {
                         // Even if we entering this loop again, it will not lead to a 3 fold repetition
                         int j = 2;
