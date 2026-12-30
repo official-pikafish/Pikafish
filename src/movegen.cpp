@@ -230,12 +230,24 @@ Move* generate(const Position& pos, Move* moveList) {
         safeTarget = legal_targets<Type>(pos, pos.pieces(),
                                          Type == EVASIONS ? pos.checkers() : Bitboard(0), target);
 
-    moveList = generate_moves<PAWN, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<BISHOP, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<ADVISOR, Type>(pos, moveList, target, us, constrained, safeTarget);
+    // Skip piece types with no enemy capture targets.
+    const bool pawns   = Type != CAPTURES || (target & pawn_attacks_bb(us, pos.pieces(us, PAWN)));
+    const bool bishops = Type != CAPTURES || (target & BishopBB[us]);
+    const bool palace  = Type != CAPTURES || (target & Palace & HalfBB[us]);
+
+    if (pawns)
+        moveList = generate_moves<PAWN, Type>(pos, moveList, target, us, constrained, safeTarget);
+    if (bishops)
+        moveList = generate_moves<BISHOP, Type>(pos, moveList, target, us, constrained, safeTarget);
+    if (palace)
+        moveList =
+          generate_moves<ADVISOR, Type>(pos, moveList, target, us, constrained, safeTarget);
     moveList = generate_moves<KNIGHT, Type>(pos, moveList, target, us, constrained, safeTarget);
     moveList = generate_moves<CANNON, Type>(pos, moveList, target, us, constrained, safeTarget);
     moveList = generate_moves<ROOK, Type>(pos, moveList, target, us, constrained, safeTarget);
+
+    if (!palace)
+        return moveList;
 
     Bitboard b = attacks_bb(KING, ksq) & target;
     if (b)

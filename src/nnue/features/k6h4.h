@@ -76,22 +76,22 @@ class K6H4 {
     static constexpr IndexType Dimensions = NumBlocks * BlockDimensions;
 
     static constexpr Bitboard ValidBB[PIECE_NB]{
-      0,                                                                                        // _
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // R
-      ((Rank0BB | Rank2BB) & (FileDBB | FileFBB)) | (Rank1BB & FileEBB),                        // A
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // C
-      PawnBB[WHITE],                                                                            // P
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // N
-      ((Rank0BB | Rank4BB) & (FileCBB | FileGBB)) | (Rank2BB & (FileABB | FileEBB | FileIBB)),  // B
-      HalfBB[WHITE] & Palace & ~FileFBB,                                                        // K
-      0,                                                                                        // _
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // r
-      ((Rank7BB | Rank9BB) & (FileDBB | FileFBB)) | (Rank8BB & FileEBB),                        // a
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // c
-      PawnBB[BLACK],                                                                            // p
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // n
-      ((Rank5BB | Rank9BB) & (FileCBB | FileGBB)) | (Rank7BB & (FileABB | FileEBB | FileIBB)),  // b
-      HalfBB[BLACK] & Palace,                                                                   // k
+      0,                                  // _
+      BoardBB,                            // R
+      AdvisorBB[WHITE],                   // A
+      BoardBB,                            // C
+      PawnBB[WHITE],                      // P
+      BoardBB,                            // N
+      BishopBB[WHITE],                    // B
+      HalfBB[WHITE] & Palace & ~FileFBB,  // K
+      0,                                  // _
+      BoardBB,                            // r
+      AdvisorBB[BLACK],                   // a
+      BoardBB,                            // c
+      PawnBB[BLACK],                      // p
+      BoardBB,                            // n
+      BishopBB[BLACK],                    // b
+      HalfBB[BLACK] & Palace,             // k
     };
 
     static constexpr std::array<Piece, 14> AllPieces{
