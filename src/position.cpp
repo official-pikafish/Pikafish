@@ -965,7 +965,7 @@ Bitboard Position::add_threats(Bitboard attackers, DirtyThreats& dts) const {
     #endif
 
 void update_piece_threats_on_move(
-  Position::BoardArray& board, Piece pc, Square from, Square to, DirtyThreats* const dts) {
+  std::array<Piece, 128>& board, Piece pc, Square from, Square to, DirtyThreats* const dts) {
     using namespace Geometry;
 
     const BoardBytes before = load_board(board);
@@ -984,12 +984,12 @@ void update_piece_threats_on_move(
     update_focus_threats<true, true>(pc, to, dst_squares, dst_pieces, dts, from);
 }
 
-void update_piece_threats_on_capture(Position::BoardArray& board,
-                                     Piece                 pc,
-                                     Piece                 captured,
-                                     Square                from,
-                                     Square                to,
-                                     DirtyThreats* const   dts) {
+void update_piece_threats_on_capture(std::array<Piece, 128>& board,
+                                     Piece                   pc,
+                                     Piece                   captured,
+                                     Square                  from,
+                                     Square                  to,
+                                     DirtyThreats* const     dts) {
     using namespace Geometry;
 
     const BoardBytes before = load_board(board);
@@ -1753,8 +1753,7 @@ sf_never_inline bool Position::same_placement(int plies) const {
 
     assert(plies <= st->repWindow);
 
-    std::array<Piece, SQUARE_NB> past;
-    std::copy_n(board.data(), SQUARE_NB, past.data());
+    auto past = board;
 
     for (int i = 0; i < plies; ++i)
     {
@@ -1766,7 +1765,7 @@ sf_never_inline bool Position::same_placement(int plies) const {
         past[m.to_sq()]   = NO_PIECE;
     }
 
-    return std::equal(past.begin(), past.end(), board.data());
+    return past == board;
 }
 
 
@@ -1984,7 +1983,7 @@ bool Position::pos_is_ok() const {
 
     for (Piece pc : Pieces)
         if (pieceCount[pc] != popcount(pieces(color_of(pc), type_of(pc)))
-            || pieceCount[pc] != std::count(board.begin(), board.begin() + SQUARE_NB, pc))
+            || pieceCount[pc] != std::count(board.begin(), board.end(), pc))
             assert(0 && "pos_is_ok: Pieces");
 
     return true;

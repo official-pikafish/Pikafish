@@ -587,29 +587,27 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     update(second);
 }
 
-template<usize N>
-Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
-                            const std::array<Piece, N>&         newPieces) {
-    static_assert(N >= SQUARE_NB);
+Bitboard get_changed_pieces(const std::array<Piece, 96>&  oldPieces,
+                            const std::array<Piece, 128>& newPieces) {
 #if defined(USE_AVX2)
     static_assert(sizeof(Piece) == 1);
-    Bitboard sameBB = 0;
+    Bitboard changed = 0;
 
-    for (int i : {0, 32, 58})
+    for (int i = 0; i < 96; i += 32)
     {
         const __m256i old_v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&oldPieces[i]));
         const __m256i new_v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&newPieces[i]));
-        const __m256i cmpEqual  = _mm256_cmpeq_epi8(old_v, new_v);
-        const u32     equalMask = _mm256_movemask_epi8(cmpEqual);
-        sameBB |= static_cast<Bitboard>(equalMask) << i;
+        const __m256i cmpEqual = _mm256_cmpeq_epi8(old_v, new_v);
+        const u32     diffMask = ~static_cast<u32>(_mm256_movemask_epi8(cmpEqual));
+        changed |= static_cast<Bitboard>(diffMask) << i;
     }
-    return ~sameBB;
+    return changed;
 #elif defined(USE_LASX)
     static_assert(sizeof(Piece) == 1);
 
     Bitboard changed = 0;
 
-    for (int i : {0, 32, 58})
+    for (int i = 0; i < 96; i += 32)
     {
         const __m256i old_v = __lasx_xvld(reinterpret_cast<const void*>(&oldPieces[i]), 0);
         const __m256i new_v = __lasx_xvld(reinterpret_cast<const void*>(&newPieces[i]), 0);
@@ -627,7 +625,7 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
 
     Bitboard changed = 0;
 
-    for (int i : {0, 16, 32, 48, 64, 74})
+    for (int i = 0; i < 96; i += 16)
     {
         const __m128i old_v = __lsx_vld(reinterpret_cast<const void*>(&oldPieces[i]), 0);
         const __m128i new_v = __lsx_vld(reinterpret_cast<const void*>(&newPieces[i]), 0);
@@ -639,36 +637,37 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
 
     return changed;
 #elif defined(USE_NEON)
-    Bitboard sameBB = 0;
+    Bitboard changed = 0;
 
     constexpr uint8x16_t mask_weights = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
 
-    for (int i : {0, 16, 32, 48, 64, 74})
+    for (int i = 0; i < 96; i += 16)
     {
         uint8x16_t old_v = vld1q_u8(reinterpret_cast<const u8*>(&oldPieces[i]));
         uint8x16_t new_v = vld1q_u8(reinterpret_cast<const u8*>(&newPieces[i]));
 
         uint8x16_t eq     = vceqq_u8(old_v, new_v);
-        uint8x16_t masked = vandq_u8(eq, mask_weights);
+        uint8x16_t masked = vbicq_u8(mask_weights, eq);
         u16        mask16 = vaddv_u8(vget_low_u8(masked)) | (vaddv_u8(vget_high_u8(masked)) << 8);
 
-        sameBB |= static_cast<Bitboard>(mask16) << i;
+        changed |= static_cast<Bitboard>(mask16) << i;
     }
 
-    return ~sameBB;
+    return changed;
 #elif defined(USE_SSE2)
-    Bitboard sameBB = 0;
+    Bitboard changed = 0;
 
-    for (int i : {0, 16, 32, 48, 64, 74})
+    for (int i = 0; i < 96; i += 16)
     {
         const __m128i old_v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&oldPieces[i]));
         const __m128i new_v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&newPieces[i]));
         const __m128i same  = _mm_cmpeq_epi8(old_v, new_v);
+        const u16     diff  = static_cast<u16>(~_mm_movemask_epi8(same));
 
-        sameBB |= static_cast<Bitboard>(_mm_movemask_epi8(same)) << i;
+        changed |= static_cast<Bitboard>(diff) << i;
     }
 
-    return ~sameBB;
+    return changed;
 #elif defined(USE_RVV)
 
     #define RVV_MASK(mx, bx, offset, n) \
@@ -680,8 +679,8 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
     #define IMPL(mx, bx) \
         { \
             u64 lo   = RVV_MASK(mx, bx, 0, 64); \
-            u64 tail = RVV_MASK(mx, bx, 58, 32); \
-            return Bitboard(lo) | (Bitboard(tail) << 58); \
+            u64 tail = RVV_MASK(mx, bx, 64, 32); \
+            return Bitboard(lo) | (Bitboard(tail) << 64); \
         }
 
 
@@ -707,14 +706,13 @@ Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,
 }
 
 // Brings an entry of the cache up to date with a board
-template<usize N>
-void update_cache_entry(AccumulatorCaches::Entry&   entry,
-                        Color                       perspective,
-                        int                         bucket,
-                        bool                        mirror,
-                        const std::array<Piece, N>& pieces,
-                        Bitboard                    pieceBB,
-                        const WeightType*           weights) {
+void update_cache_entry(AccumulatorCaches::Entry&     entry,
+                        Color                         perspective,
+                        int                           bucket,
+                        bool                          mirror,
+                        const std::array<Piece, 128>& pieces,
+                        Bitboard                      pieceBB,
+                        const WeightType*             weights) {
     const Bitboard changedBB = get_changed_pieces(entry.pieces, pieces);
     if (!changedBB)
         return;
@@ -742,7 +740,7 @@ void update_cache_entry(AccumulatorCaches::Entry&   entry,
 
     update_accumulator(entry.accumulation.data(), entry.accumulation.data(), lists);
 
-    std::copy_n(pieces.data(), SQUARE_NB, entry.pieces.data());
+    std::copy_n(pieces.data(), entry.pieces.size(), entry.pieces.data());
     entry.pieceBB = pieceBB;
 }
 

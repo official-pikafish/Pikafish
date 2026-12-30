@@ -74,9 +74,9 @@ struct AccumulatorCaches {
     }
 
     struct alignas(CacheLineSize) Entry {
-        std::array<BiasType, L1>     accumulation;
-        std::array<Piece, SQUARE_NB> pieces;
-        Bitboard                     pieceBB;
+        std::array<BiasType, L1> accumulation;
+        std::array<Piece, 96>    pieces;
+        Bitboard                 pieceBB;
 
         // To initialize a refresh entry, we set all its bitboards empty,
         // so we put the biases in the accumulation, without any weights on top
