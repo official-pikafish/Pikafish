@@ -677,11 +677,7 @@ Bitboard get_changed_pieces(const std::array<Piece, 96>&  oldPieces,
             __riscv_vle8_v_i8m##mx(reinterpret_cast<const i8*>(newPieces.data() + offset), n), \
             n))))
     #define IMPL(mx, bx) \
-        { \
-            u64 lo   = RVV_MASK(mx, bx, 0, 64); \
-            u64 tail = RVV_MASK(mx, bx, 64, 32); \
-            return Bitboard(lo) | (Bitboard(tail) << 64); \
-        }
+        return Bitboard(RVV_MASK(mx, bx, 0, 64)) | (Bitboard(RVV_MASK(mx, bx, 64, 32)) << 64)
 
 
     usize vl = __riscv_vsetvlmax_e8m1();
