@@ -29,7 +29,6 @@
     #include <immintrin.h>
 #endif
 
-#include "attacks.h"
 #include "bitboard.h"
 #include "misc.h"
 #include "position.h"
@@ -529,14 +528,6 @@ ExtMove* MovePicker::generate_and_score() {
 
             if (lph)
                 value += 8 * (*lph)[m.raw()] / (1 + ply);
-
-            // bonus for checks
-            if (((pt == CANNON
-                    ? pos.check_squares(pt) & ~Attacks::line_bb(from, pos.king_square(~us))
-                    : pos.check_squares(pt))
-                 & to)
-                && pos.see_ge(m, -75))
-                value += 16384;
 
             m.value = value;
         }
