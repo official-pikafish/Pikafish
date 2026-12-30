@@ -28,17 +28,57 @@
 
 namespace Stockfish::Eval::NNUE::Features {
 
+namespace {
+
 // Lookup array for indexing
 constexpr auto PSQOffsets = [] {
     int cumulativeOffset = 0;
 
-    MultiArray<u16, PIECE_NB, SQUARE_NB> PSQOffsets{};
+    MultiArray<u16, PIECE_NB, SQUARE_NB> t{};
     for (Piece pc : K6H4::AllPieces)
         for (Square sq = SQ_A0; sq <= SQ_I9; ++sq)
             if (K6H4::ValidBB[pc] & sq)
-                PSQOffsets[pc][sq] = cumulativeOffset++;
-    return PSQOffsets;
+                t[pc][sq] = cumulativeOffset++;
+    return t;
 }();
+
+// King bucket and mirror flag indexed by [ksq][oksq][midMirror]
+const auto KingBuckets = [] {
+#define M(s) ((1 << 3) | s)
+    // Stored as (mirror << 3 | bucket)
+    constexpr u8 BaseBuckets[SQUARE_NB] = {
+      // clang-format off
+      0,  0,  0,  0,  1, M(0),  0,  0,  0,
+      0,  0,  0,  2,  3, M(2),  0,  0,  0,
+      0,  0,  0,  4,  5, M(4),  0,  0,  0,
+      0,  0,  0,  0,  0,   0 ,  0,  0,  0,
+      0,  0,  0,  0,  0,   0 ,  0,  0,  0,
+      0,  0,  0,  0,  0,   0 ,  0,  0,  0,
+      0,  0,  0,  0,  0,   0 ,  0,  0,  0,
+      0,  0,  0,  4,  5, M(4),  0,  0,  0,
+      0,  0,  0,  2,  3, M(2),  0,  0,  0,
+      0,  0,  0,  0,  1, M(0),  0,  0,  0,
+      // clang-format on
+    };
+#undef M
+    MultiArray<std::pair<int, bool>, SQUARE_NB, SQUARE_NB, 2> v{};
+    for (u8 ksq = SQ_A0; ksq <= SQ_I9; ++ksq)
+        for (u8 oksq = SQ_A0; oksq <= SQ_I9; ++oksq)
+            for (u8 midm = 0; midm <= 1; ++midm)
+            {
+                u8   king_bucket_         = BaseBuckets[ksq];
+                int  king_bucket          = king_bucket_ & 0x7;
+                int  oking_bucket         = BaseBuckets[oksq] & 0x7;
+                bool mirror               = (king_bucket_ >> 3)
+                                         || ((king_bucket & 1)
+                                             && ((BaseBuckets[oksq] >> 3) || (bool(oking_bucket & 1) && midm)));
+                v[ksq][oksq][midm].first  = king_bucket;
+                v[ksq][oksq][midm].second = mirror;
+            }
+    return v;
+}();
+
+}  // namespace
 
 bool K6H4::requires_mid_mirror(const Position& pos, Color c) {
     return ((1ULL << 63) & pos.mid_encoding(c) & pos.mid_encoding(~c))

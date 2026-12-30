@@ -98,43 +98,6 @@ class K6H4 {
       W_ROOK, W_ADVISOR, W_CANNON, W_PAWN, W_KNIGHT, W_BISHOP, W_KING,
       B_ROOK, B_ADVISOR, B_CANNON, B_PAWN, B_KNIGHT, B_BISHOP, B_KING};
 
-    // Get king_index and mirror information
-    static constexpr auto KingBuckets = []() {
-#define M(s) ((1 << 3) | s)
-        // Stored as (mirror << 3 | bucket)
-        constexpr u8 KingBuckets[SQUARE_NB] = {
-          // clang-format off
-          0,  0,  0,  0,  1, M(0),  0,  0,  0,
-          0,  0,  0,  2,  3, M(2),  0,  0,  0,
-          0,  0,  0,  4,  5, M(4),  0,  0,  0,
-          0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-          0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-          0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-          0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-          0,  0,  0,  4,  5, M(4),  0,  0,  0,
-          0,  0,  0,  2,  3, M(2),  0,  0,  0,
-          0,  0,  0,  0,  1, M(0),  0,  0,  0,
-          // clang-format on
-        };
-#undef M
-        MultiArray<std::pair<int, bool>, SQUARE_NB, SQUARE_NB, 2> v{};
-        for (u8 ksq = SQ_A0; ksq <= SQ_I9; ++ksq)
-            for (u8 oksq = SQ_A0; oksq <= SQ_I9; ++oksq)
-                for (u8 midm = 0; midm <= 1; ++midm)
-                {
-                    u8   king_bucket_ = KingBuckets[ksq];
-                    int  king_bucket  = king_bucket_ & 0x7;
-                    int  oking_bucket = KingBuckets[oksq] & 0x7;
-                    bool mirror =
-                      (king_bucket_ >> 3)
-                      || ((king_bucket & 1)
-                          && ((KingBuckets[oksq] >> 3) || (bool(oking_bucket & 1) && midm)));
-                    v[ksq][oksq][midm].first  = king_bucket;
-                    v[ksq][oksq][midm].second = mirror;
-                }
-        return v;
-    }();
-
     // Square index mapping based on condition (Mirror, Rotate)
     static constexpr auto IndexMap = []() {
         MultiArray<u8, 2, 2, SQUARE_NB> v{};

@@ -263,39 +263,39 @@ constexpr Bitboard lame_leaper_attack(Square s, Bitboard occupied) {
 }
 
 inline constexpr auto PseudoAttacks = [] {
-    std::array<std::array<Bitboard, SQUARE_NB>, PIECE_TYPE_NB + 3> PseudoAttacks{};
+    std::array<std::array<Bitboard, SQUARE_NB>, PIECE_TYPE_NB + 3> t{};
 
     for (Square s1 = SQ_A0; s1 <= SQ_I9; ++s1)
     {
-        PseudoAttacks[NO_PIECE_TYPE][s1] = pawn_attacks_bb<WHITE>(s1);
-        PseudoAttacks[PAWN][s1]          = pawn_attacks_bb<BLACK>(s1);
+        t[NO_PIECE_TYPE][s1] = pawn_attacks_bb<WHITE>(s1);
+        t[PAWN][s1]          = pawn_attacks_bb<BLACK>(s1);
 
-        PseudoAttacks[PAWN_TO - 1][s1] = pawn_attacks_to_bb<WHITE>(s1);
-        PseudoAttacks[PAWN_TO][s1]     = pawn_attacks_to_bb<BLACK>(s1);
+        t[PAWN_TO - 1][s1] = pawn_attacks_to_bb<WHITE>(s1);
+        t[PAWN_TO][s1]     = pawn_attacks_to_bb<BLACK>(s1);
 
-        PseudoAttacks[ROOK][s1]   = sliding_attack<ROOK>(s1, 0);
-        PseudoAttacks[BISHOP][s1] = lame_leaper_attack<BISHOP>(s1, 0);
-        PseudoAttacks[KNIGHT][s1] = lame_leaper_attack<KNIGHT>(s1, 0);
+        t[ROOK][s1]   = sliding_attack<ROOK>(s1, 0);
+        t[BISHOP][s1] = lame_leaper_attack<BISHOP>(s1, 0);
+        t[KNIGHT][s1] = lame_leaper_attack<KNIGHT>(s1, 0);
 
         // Only generate pseudo attacks in the palace squares for king and advisor
         for (int step : {NORTH, SOUTH, WEST, EAST})
         {
             if (Palace & s1)
-                PseudoAttacks[KING][s1] |= safe_destination(s1, step) & Palace;
+                t[KING][s1] |= safe_destination(s1, step) & Palace;
             // Unconstrained king
-            PseudoAttacks[KING + 3][s1] |= safe_destination(s1, step);
+            t[KING + 3][s1] |= safe_destination(s1, step);
         }
 
         for (int step : {NORTH_WEST, NORTH_EAST, SOUTH_WEST, SOUTH_EAST})
         {
             if (Palace & s1)
-                PseudoAttacks[ADVISOR][s1] |= safe_destination(s1, step) & Palace;
+                t[ADVISOR][s1] |= safe_destination(s1, step) & Palace;
             // Unconstrained advisor
-            PseudoAttacks[ADVISOR + 1][s1] |= safe_destination(s1, step);
+            t[ADVISOR + 1][s1] |= safe_destination(s1, step);
         }
     }
 
-    return PseudoAttacks;
+    return t;
 }();
 
 // Returns the pseudo attacks of the given piece type

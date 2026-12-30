@@ -758,7 +758,7 @@ sf_always_inline void write_multiple_dirties(
     if constexpr (Incoming)
     {
         assert(dt_count <= 16);
-        assert(dts->list.size() - dt_count + 16 <= 96);
+        assert(dts->list.size() - dt_count + 16 <= DirtyThreatCapacity);
         const __m512i template_v     = _mm512_set1_epi32(static_cast<int>(dt_template.raw()));
         const __m512i threat_squares = _mm512_cvtepu8_epi32(comp_sq);
         const __m512i threat_pieces =
@@ -770,7 +770,7 @@ sf_always_inline void write_multiple_dirties(
     else
     {
         assert(dt_count <= 8);
-        assert(dts->list.size() - dt_count + 8 <= 96);
+        assert(dts->list.size() - dt_count + 8 <= DirtyThreatCapacity);
         const __m256i template_v = _mm256_set1_epi32(static_cast<int>(dt_template.raw()));
         const __m256i threat_squares =
           _mm256_slli_epi32(_mm256_cvtepu8_epi32(comp_sq), DirtyThreat::ThreatenedSqOffset);
@@ -802,7 +802,7 @@ sf_always_inline void write_pair_dirties(
     };
 
     auto* write = dts->list.make_space(dt_count);
-    assert(dts->list.size() - dt_count + 8 <= 96);
+    assert(dts->list.size() - dt_count + 8 <= DirtyThreatCapacity);
 
     const __m256i p1  = _mm256_slli_epi32(compress(sliders, pieces), DirtyThreat::PcOffset);
     const __m256i sq1 = compress(sliders, squares);
@@ -828,7 +828,7 @@ sf_always_inline void write_multiple_dirties(
   const RayBytes&, const RayBytes& pieces, u64 br, Piece pc, Square s, DirtyThreats* dts) {
     const int dt_count = int(_mm_popcnt_u64(br));
     auto*     write    = dts->list.make_space(dt_count);
-    assert(dts->list.size() - dt_count + 2 <= 96);
+    assert(dts->list.size() - dt_count + 2 <= DirtyThreatCapacity);
 
     const auto& perm = Geometry::Permutations[s];
 
@@ -967,7 +967,7 @@ Bitboard Position::add_threats(Bitboard attackers, DirtyThreats& dts) const {
 
     const BoardBytes before = load_board(board);
 
-    while (attackers && dts.list.size() + 8 <= 96)
+    while (attackers && dts.list.size() + 8 <= DirtyThreatCapacity)
     {
         const Square  s           = pop_lsb(attackers);
         const Piece   pc          = piece_on(s);
@@ -1983,7 +1983,7 @@ bool Position::pos_is_ok() const {
         || popcount(pieces(WHITE)) > 16 || popcount(pieces(BLACK)) > 16)
         assert(0 && "pos_is_ok: Bitboards");
 
-    for (PieceType p1 = PAWN; p1 <= KING; ++p1)
+    for (PieceType p1 = ROOK; p1 <= KING; ++p1)
         for (PieceType p2 = PieceType(p1 + 1); p2 <= KING; ++p2)
             if (pieces(p1) & pieces(p2))
                 assert(0 && "pos_is_ok: Bitboards");

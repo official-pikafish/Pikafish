@@ -325,7 +325,8 @@ struct DirtyThreat {
 };
 
 // Extra 16 entries accommodate unmasked 512-bit vector stores near the end of the list.
-using DirtyThreatList = ValueList<DirtyThreat, 96>;
+constexpr usize DirtyThreatCapacity = 96;
+using DirtyThreatList               = ValueList<DirtyThreat, DirtyThreatCapacity>;
 
 struct DirtyThreats {
     DirtyThreatList list;

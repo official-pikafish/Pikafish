@@ -530,7 +530,6 @@ ExtMove* MovePicker::generate_and_score() {
             if (lph)
                 value += 8 * (*lph)[m.raw()] / (1 + ply);
 
-
             // bonus for checks
             if (((pt == CANNON
                     ? pos.check_squares(pt) & ~Attacks::line_bb(from, pos.king_square(~us))

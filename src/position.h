@@ -119,8 +119,6 @@ class Position {
     // Attacks to/from a given square
     Bitboard attackers_to(Square s) const;
     Bitboard attackers_to(Square s, Bitboard occupied) const;
-    template<Color c>
-    void     update_blockers() const;
     Bitboard checkers_to(Color c, Square s) const;
     Bitboard checkers_to(Color c, Square s, Bitboard occupied) const;
     Bitboard xattacks_by(PieceType pt, Color c, Bitboard occupied) const;
@@ -150,7 +148,6 @@ class Position {
     Key key_after(Move m) const;
     Key pawn_key() const;
     Key minor_piece_key() const;
-    Key defender_piece_key() const;
     Key non_pawn_key(Color c) const;
 
     // Other properties of the position
@@ -177,6 +174,8 @@ class Position {
     void set_state() const;
     void clear_extra_bitboards() const;
     void compute_check_info() const;
+    template<Color c>
+    void update_blockers() const;
     void compute_threats() const;
     bool gives_special_check(Move m) const;
     bool same_placement(int plies) const;

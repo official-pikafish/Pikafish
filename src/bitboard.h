@@ -73,10 +73,10 @@ constexpr Bitboard AdvisorBB[COLOR_NB] = {
   ((Rank7BB | Rank9BB) & (FileDBB | FileFBB)) | (Rank8BB & FileEBB)};
 
 constexpr auto SquareBB = [] {
-    std::array<Bitboard, SQUARE_NB> SquareBB{};
+    std::array<Bitboard, SQUARE_NB> t{};
     for (Square s = SQ_A0; s <= SQ_I9; ++s)
-        SquareBB[s] = (Bitboard(1ULL) << u8(s));
-    return SquareBB;
+        t[s] = (Bitboard(1ULL) << u8(s));
+    return t;
 }();
 
 constexpr Bitboard square_bb(Square s) {
@@ -150,11 +150,11 @@ constexpr int distance<Rank>(Square x, Square y) {
 }
 
 constexpr auto SquareDistance = [] {
-    std::array<std::array<u8, SQUARE_NB>, SQUARE_NB> SquareDistance{};
+    std::array<std::array<u8, SQUARE_NB>, SQUARE_NB> t{};
     for (Square s1 = SQ_A0; s1 <= SQ_I9; ++s1)
         for (Square s2 = SQ_A0; s2 <= SQ_I9; ++s2)
-            SquareDistance[s1][s2] = std::max(distance<File>(s1, s2), distance<Rank>(s1, s2));
-    return SquareDistance;
+            t[s1][s2] = std::max(distance<File>(s1, s2), distance<Rank>(s1, s2));
+    return t;
 }();
 
 template<>
