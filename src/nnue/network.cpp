@@ -68,6 +68,9 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
     for (const auto& directory : dirs)
         if (evalFile.current != evalfilePath)
             load_external(directory, evalfilePath, evalFile);
+
+    if (!initialized)
+        evalFile.current.reset();
 }
 
 int Network::layer_stack(const Position& pos) const {
@@ -202,8 +205,8 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 
 
 bool Network::load(std::istream& stream) {
-    initialized = true;
-    return read_parameters(stream);
+    initialized = read_parameters(stream);
+    return initialized;
 }
 
 
