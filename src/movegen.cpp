@@ -124,6 +124,13 @@ Move* generate_moves(const Position& pos,
                 mask |= (o - LANE_ONE) & ~o;
             }
 
+            if constexpr (Type == CAPTURES)
+                if (!(constrained & from))
+                {
+                    moveList = emit_orth_captures(moveList, from, squares, mask);
+                    continue;
+                }
+
             if (!mask)
                 continue;
 
@@ -179,7 +186,7 @@ Move* generate_moves(const Position& pos,
         }
 
 #ifdef USE_AVX512ICL
-        if constexpr (Type == QUIETS)
+        if constexpr (Type != EVASIONS)
         {
             moveList = Geometry::emit_near_moves(moveList, from, b);
             continue;
@@ -250,7 +257,11 @@ Move* generate(const Position& pos, Move* moveList) {
     Bitboard b = attacks_bb(KING, ksq) & target;
     if (b)
         b &= ~pos.threats_by(ALL_PIECES);
+#ifdef USE_AVX512ICL
+    moveList = Geometry::emit_near_moves(moveList, ksq, b);
+#else
     moveList = emit_moves(moveList, ksq, b);
+#endif
 
     return moveList;
 }

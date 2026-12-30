@@ -613,7 +613,24 @@ inline Move* emit_orth_moves(Move* moveList, Square from, __m512i squares, u64 m
     return moveList + cnt;
 }
 
-// Emits moves for pieces within +/-20 squares and at most 8 targets (pawns, advisors, bishops, knights).
+// Emits rook or cannon captures (at most one per ray) in ascending target order, branchlessly.
+inline Move* emit_orth_captures(Move* moveList, Square from, __m512i squares, u64 mask) {
+    static_assert(sizeof(Move) == 2);
+    const unsigned cnt = static_cast<unsigned>(_mm_popcnt_u64(mask));
+    assert(cnt <= 4);
+
+    // Shuffle lanes from (N, E, S, W) to (S, W, E, N); bit 7 carries the selection mask.
+    const __m512i tagged = _mm512_maskz_add_epi8(mask, squares, _mm512_set1_epi8(-128));
+    const __m512i rays   = _mm512_shuffle_i64x2(tagged, tagged, _MM_SHUFFLE(0, 1, 3, 2));
+    const __m512i to8    = _mm512_maskz_compress_epi8(_mm512_movepi8_mask(rays), rays);
+    const __m128i moves  = _mm_xor_si128(_mm_cvtepu8_epi16(_mm512_castsi512_si128(to8)),
+                                         _mm_set1_epi16(static_cast<short>((from << 7) ^ 0x80)));
+
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(moveList), moves);
+    return moveList + cnt;
+}
+
+// Emits moves for pieces within +/-20 squares and at most 8 targets (pawns, advisors, bishops, knights, king).
 inline Move* emit_near_moves(Move* moveList, Square from, Bitboard targets) {
     static_assert(sizeof(Move) == 2);
     alignas(64) static constexpr auto Numbers = [] {
@@ -628,11 +645,11 @@ inline Move* emit_near_moves(Move* moveList, Square from, Bitboard targets) {
     const unsigned cnt    = static_cast<unsigned>(_mm_popcnt_u64(window));
     assert(cnt <= 8 && (Bitboard(window) << first) == targets);
 
-    const __m512i to8   = _mm512_maskz_compress_epi8(window, _mm512_loadu_si512(Numbers.data()));
+    const __m512i to8   = _mm512_maskz_compress_epi8(window, _mm512_load_si512(Numbers.data()));
     const __m128i moves = _mm_add_epi16(_mm_cvtepu8_epi16(_mm512_castsi512_si128(to8)),
                                         _mm_set1_epi16(static_cast<short>((from << 7) + first)));
 
-    _mm_mask_storeu_epi16(moveList, static_cast<__mmask8>((1U << cnt) - 1U), moves);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(moveList), moves);
     return moveList + cnt;
 }
 
