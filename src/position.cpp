@@ -59,9 +59,9 @@ constexpr Key side = 1ULL;
 static_assert(
   [] {
       bool any = false;
-      for (auto& row : psq)
-          for (Key e : row)
-              any |= (e & 1ULL);
+      for (int pc = 0; pc < PIECE_NB; ++pc)
+          for (int sq = 0; sq < SQUARE_NB; ++sq)
+              any |= (psq[pc][sq] & 1ULL);
       return !any;
   }(),
   "Least significant bit of psq keys must be zero");
