@@ -1882,9 +1882,7 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
     static constexpr std::array<ConthistBonus, 5> conthist_bonuses = {
       {{1, 538}, {2, 319}, {3, 146}, {4, 260}, {6, 221}}};
 
-    // Multipliers for positive history consistency
-    constexpr int CMHCMultipliers[] = {98, 100, 101, 100, 116, 119};
-    int           positiveCount     = 0;
+    int positiveCount = 0;
 
     for (const auto [i, weight] : conthist_bonuses)
     {
@@ -1898,7 +1896,8 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
             if (historyEntry > 0)
                 positiveCount++;
 
-            int multiplier = CMHCMultipliers[positiveCount];
+            // Scale up the update for consistently positive history
+            const int multiplier = 98 + 4 * positiveCount;
             historyEntry << bonus * weight * multiplier / 65536 + 83 * (i < 2);
         }
     }
