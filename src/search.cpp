@@ -1348,7 +1348,7 @@ moves_loop:  // When in check, search starts here
 
             // If expected reduction is high, we reduce search depth here
             value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha,
-                                   newDepth - (r > 3141) - (r > 4874 && newDepth > 2), !cutNode);
+                                   newDepth - (r > 4075) * (1 + (newDepth > 2)), !cutNode);
         }
 
         // Step 20. For PV nodes only, do a full PV search on the first move
