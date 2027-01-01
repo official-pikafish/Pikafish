@@ -114,7 +114,6 @@ constexpr Bitboard file_bb(File f) { return FileABB << u8(f); }
 
 constexpr Bitboard file_bb(Square s) { return file_bb(file_of(s)); }
 
-
 // Moves a bitboard one or two steps as specified by dir
 inline constexpr Bitboard shift(Bitboard b, Direction dir) {
     return dir == NORTH         ? (b & ~Rank9BB) << u8(NORTH)
@@ -130,40 +129,7 @@ inline constexpr Bitboard shift(Bitboard b, Direction dir) {
                                 : Bitboard(0);
 }
 
-
-constexpr auto abs = [](int x) { return x > 0 ? x : -x; };
-
-// distance() functions return the distance between x and y, defined as the
-// number of steps for a king in x to reach y.
-
-template<typename T1 = Square>
-constexpr int distance(Square x, Square y);
-
-template<>
-constexpr int distance<File>(Square x, Square y) {
-    return abs(file_of(x) - file_of(y));
-}
-
-template<>
-constexpr int distance<Rank>(Square x, Square y) {
-    return abs(rank_of(x) - rank_of(y));
-}
-
-constexpr auto SquareDistance = [] {
-    std::array<std::array<u8, SQUARE_NB>, SQUARE_NB> t{};
-    for (Square s1 = SQ_A0; s1 <= SQ_I9; ++s1)
-        for (Square s2 = SQ_A0; s2 <= SQ_I9; ++s2)
-            t[s1][s2] = std::max(distance<File>(s1, s2), distance<Rank>(s1, s2));
-    return t;
-}();
-
-template<>
-constexpr int distance<Square>(Square x, Square y) {
-    return SquareDistance[x][y];
-}
-
-
-// Counts the number of non-zero bits in a bitboard
+// Counts the number of non-zero bits in a bitboard.
 inline int popcount(Bitboard b) {
 
 #ifdef _MSC_VER
@@ -198,7 +164,7 @@ inline Square lsb(u64 b) {
 #endif
 }
 
-// Return the least significant bit in a non-zero bitboard
+// Returns the least significant bit in a non-zero bitboard.
 inline Square lsb(Bitboard b) {
     assert(b);
 

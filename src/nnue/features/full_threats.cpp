@@ -291,13 +291,13 @@ void FullThreats::list_active_rows(Color                   perspective,
     {
         const Square from = pop_lsb(b);
         emit_attacks(from, pos.piece_on(from),
-                     Attacks::magic(from, KNIGHT).attack_bb(occupied) & occupied);
+                     Attacks::attacks_bb(KNIGHT, from, occupied) & occupied);
     }
     for (Bitboard b = pos.pieces(BISHOP); b;)
     {
         const Square from = pop_lsb(b);
         emit_attacks(from, pos.piece_on(from),
-                     Attacks::magic(from, BISHOP).attack_bb(occupied) & occupied);
+                     Attacks::attacks_bb(BISHOP, from, occupied) & occupied);
     }
     for (Bitboard b = pos.pieces(ADVISOR); b;)
     {
