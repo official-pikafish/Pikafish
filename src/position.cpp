@@ -907,7 +907,8 @@ sf_always_inline void write_discoveries(Square          s,
 
     // Rook (first -> opp first), cannon (first -> opp second), and bishop (diag1 -> opp diag1)
     // share sign !PutPiece and have strictly ordered lane bits (bits 0..8 below bit 9).
-    const u64 bishop_disc = diag1_occ & is_bishop & opp_diag1 & BishopDiscMask[s];
+    // Opposite diag1 squares are on the same half iff `s` is not on the river (ranks 4..5).
+    const u64 bishop_disc = (s < SQ_A4 || s > SQ_I5) ? (diag1_occ & is_bishop & opp_diag1) : 0;
     if (const u64 fused_sliders =
           (rook_s & opp_first_fill) | (cannon1_s & opp_second_fill) | bishop_disc)
         write_pair_dirties<!PutPiece>(s, squares, pieces, fused_sliders,
@@ -926,7 +927,7 @@ sf_always_inline void write_discoveries(Square          s,
                                       opp_first & ray_fill16(c2_sliders), dts);
 
     // Knight at orth1 (lane d bit 0) jumping over `s` to diag1 in lanes (d + 1) % 4 and (d + 2) % 4
-    const u64 knight_s = occupied & ORTH1_MASK & is_knight;
+    const u64 knight_s = ORTH1_MASK & is_knight;
     if (const u64 kA_s = knight_s & (rotr64(diag1_occ, 16) >> 9))
         write_pair_dirties<!PutPiece, false>(s, squares, pieces, kA_s, kA_s << 9, dts);
     if (const u64 kB_s = knight_s & (opp_diag1 >> 9))
@@ -1057,12 +1058,12 @@ void update_piece_threats_on_capture(std::array<Piece, 128>& board,
 #else
 
 inline void add_dirty_threat(DirtyThreats* const dts,
-                             bool                PutPiece,
+                             bool                putPiece,
                              Piece               pc,
                              Piece               threatened,
                              Square              s,
                              Square              threatenedSq) {
-    dts->list.push_back({pc, threatened, s, threatenedSq, PutPiece});
+    dts->list.push_back({pc, threatened, s, threatenedSq, putPiece});
 }
 
 
@@ -1072,49 +1073,35 @@ void Position::update_piece_threats(Piece                     pc,
                                     Square                    s,
                                     DirtyThreats* const       dts,
                                     [[maybe_unused]] Bitboard line) const {
-    Bitboard occupied = pieces();
+    const Bitboard occupied = pieces();
 
     const auto [rAttacks, cAttacks] = SliderMagics[s].attack_bb_both(s, occupied);
 
     // Outgoing threats
-    Bitboard threatened;
-
-    switch (type_of(pc))
-    {
-    case PAWN :
-        threatened = attacks_bb(PAWN, s, color_of(pc));
-        break;
-    case ROOK :
-        threatened = rAttacks;
-        break;
-    case CANNON :
-        threatened = cAttacks;
-        break;
-
-    default :
-        threatened = attacks_bb(type_of(pc), s, occupied);
-    }
-
-    threatened &= occupied;
+    const PieceType pt         = type_of(pc);
+    Bitboard        threatened = (pt == PAWN     ? attacks_bb(PAWN, s, color_of(pc))
+                                  : pt == ROOK   ? rAttacks
+                                  : pt == CANNON ? cAttacks
+                                                 : attacks_bb(pt, s, occupied))
+                               & occupied;
 
     while (threatened)
     {
         Square threatenedSq = pop_lsb(threatened);
         Piece  threatenedPc = piece_on(threatenedSq);
-
         assert(threatenedSq != s);
-        assert(threatenedPc);
+        assert(threatenedPc != NO_PIECE);
 
         add_dirty_threat(dts, PutPiece, pc, threatenedPc, s, threatenedSq);
     }
 
     // Incoming threats
-    Bitboard incoming_threats = (attacks_bb(PAWN_TO, s, WHITE) & pieces(WHITE, PAWN))
-                              | (attacks_bb(PAWN_TO, s, BLACK) & pieces(BLACK, PAWN))
-                              | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT))
-                              | (attacks_bb(BISHOP, s, occupied) & pieces(BISHOP))
-                              | (attacks_bb(ADVISOR, s) & pieces(ADVISOR))
-                              | (attacks_bb(KING, s) & pieces(KING));
+    Bitboard incomingThreats = (attacks_bb(PAWN_TO, s, WHITE) & pieces(WHITE, PAWN))
+                             | (attacks_bb(PAWN_TO, s, BLACK) & pieces(BLACK, PAWN))
+                             | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT))
+                             | (attacks_bb(BISHOP, s, occupied) & pieces(BISHOP))
+                             | (attacks_bb(ADVISOR, s) & pieces(ADVISOR))
+                             | (attacks_bb(KING, s) & pieces(KING));
 
     // Discovered threats
     if constexpr (ComputeRay)
@@ -1154,8 +1141,7 @@ void Position::update_piece_threats(Piece                     pc,
             discover(!PutPiece, slider, sliderSq, cAttacks);
         }
 
-        // Knights with 's' in between threat pieces on the other side
-        // Bishops with 's' in between threat pieces on the other side
+        // Knights and bishops with 's' in between threat pieces on the other side
         Bitboard leapers = (unconstrained_attacks_bb(KING, s) & pieces(KNIGHT))
                          | (unconstrained_attacks_bb(ADVISOR, s) & pieces(BISHOP));
         while (leapers)
@@ -1176,13 +1162,12 @@ void Position::update_piece_threats(Piece                     pc,
         }
     }
     else
-        incoming_threats |= (rAttacks & pieces(ROOK)) | (cAttacks & pieces(CANNON));
+        incomingThreats |= (rAttacks & pieces(ROOK)) | (cAttacks & pieces(CANNON));
 
-    while (incoming_threats)
+    while (incomingThreats)
     {
-        Square srcSq = pop_lsb(incoming_threats);
+        Square srcSq = pop_lsb(incomingThreats);
         Piece  srcPc = piece_on(srcSq);
-
         assert(srcSq != s);
         assert(srcPc != NO_PIECE);
 

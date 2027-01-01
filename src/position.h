@@ -267,23 +267,24 @@ inline Bitboard Position::checkers_to(Color c, Square s) const {
     return checkers_to(c, s, pieces());
 }
 
-// Includes X-ray attacks through the king of color ~c.
+// includes X-ray attacks through the king of color ~c
 sf_always_inline Bitboard Position::xattacks_by(PieceType pt, Color c, Bitboard occupied) const {
 
-    Bitboard threats   = 0;
-    Bitboard attackers = pieces(c, pt);
     if (pt == PAWN)
-        return Attacks::pawn_attacks_bb(c, attackers);
-    while (attackers)
+        return Attacks::pawn_attacks_bb(c, pieces(c, PAWN));
+    else if (pt == KING)
     {
-        Square s = pop_lsb(attackers);
-        if (pt == KING)
-            threats |=
-              Attacks::attacks_bb(KING, s) | (Attacks::attacks_bb(ROOK, s, occupied) & file_bb(s));
-        else
-            threats |= Attacks::attacks_bb(pt, s, occupied);
+        Square s = king_square(c);
+        return Attacks::attacks_bb(KING, s) | (Attacks::attacks_bb(ROOK, s, occupied) & file_bb(s));
     }
-    return threats;
+    else
+    {
+        Bitboard threats   = 0;
+        Bitboard attackers = pieces(c, pt);
+        while (attackers)
+            threats |= Attacks::attacks_bb(pt, pop_lsb(attackers), occupied);
+        return threats;
+    }
 }
 
 inline Bitboard Position::threats_by(PieceType pt) const {
@@ -357,9 +358,8 @@ inline bool Position::capture(Move m) const {
 
 inline Piece Position::captured_piece() const { return st->capturedPiece; }
 
-// Tests whether a legal move gives check
+// Tests whether a legal move gives a check
 inline bool Position::gives_check(Move m) const {
-
     assert(m.is_ok());
     assert(color_of(moved_piece(m)) == sideToMove);
 
@@ -380,7 +380,6 @@ inline bool Position::gives_check(Move m) const {
 }
 
 inline void Position::put_piece(Piece pc, Square s) {
-
     board[s] = pc;
     byTypeBB[ALL_PIECES] |= byTypeBB[type_of(pc)] |= s;
     byColorBB[color_of(pc)] |= s;
@@ -390,7 +389,6 @@ inline void Position::put_piece(Piece pc, Square s) {
 }
 
 inline void Position::remove_piece(Square s) {
-
     Piece pc = board[s];
 
     byTypeBB[ALL_PIECES] ^= s;
@@ -414,7 +412,6 @@ void update_piece_threats_on_capture(std::array<Piece, 128>& board,
 #endif
 
 inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts) {
-
     Piece    pc     = board[from];
     Bitboard fromTo = from | to;
 
@@ -446,12 +443,13 @@ inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts
 }
 
 inline void Position::capture_piece(Square from, Square to, DirtyThreats* const dts) {
+    Piece    pc       = board[from];
+    Piece    captured = board[to];
+    Bitboard fromTo   = from | to;
 
-    Piece pc       = board[from];
-    Piece captured = board[to];
-
-#ifdef USE_AVX2
-    Bitboard fromTo = from | to;
+#ifndef USE_AVX2
+    update_piece_threats<false>(pc, from, dts);
+#endif
 
     byTypeBB[ALL_PIECES] ^= from;
     byTypeBB[type_of(captured)] ^= to;
@@ -466,13 +464,12 @@ inline void Position::capture_piece(Square from, Square to, DirtyThreats* const 
     midEncoding[color_of(pc)] -= Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][from];
     midEncoding[color_of(pc)] += Eval::NNUE::Features::K6H4::MidMirrorEncoding[pc][to];
 
+#ifdef USE_AVX2
     update_piece_threats_on_capture(board, pc, captured, from, to, dts);
 #else
-    update_piece_threats<false>(pc, from, dts);
-    remove_piece(from);
-    remove_piece(to);
+    board[from] = NO_PIECE;
+    board[to]   = pc;
     update_piece_threats<false, false>(captured, to, dts);
-    put_piece(pc, to);
     update_piece_threats<true, false>(pc, to, dts);
 #endif
 }

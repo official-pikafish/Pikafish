@@ -47,20 +47,6 @@ constexpr u64 DIAG2_MASK   = 0x0400'0400'0400'0400ULL;
 constexpr u64 KNIGHT_SLOTS = 0x1800'1800'1800'1800ULL;
 constexpr u64 LANE_ONE     = 0x0001'0001'0001'0001ULL;
 
-constexpr bool in_palace(Color c, Square s) {
-    return file_of(s) >= FILE_D && file_of(s) <= FILE_F
-        && (c == WHITE ? rank_of(s) <= RANK_2 : rank_of(s) >= RANK_7);
-}
-
-constexpr bool in_same_palace(Square s1, Square s2) {
-    return (in_palace(WHITE, s1) && in_palace(WHITE, s2))
-        || (in_palace(BLACK, s1) && in_palace(BLACK, s2));
-}
-
-constexpr bool same_half(Square s1, Square s2) {
-    return (rank_of(s1) <= RANK_4) == (rank_of(s2) <= RANK_4);
-}
-
 alignas(64) inline constexpr auto Permutations = []() constexpr {
     // {dr, df}; {0, 0} marks an unused slot (always maps to SQ_NONE)
     // clang-format off
@@ -81,9 +67,8 @@ alignas(64) inline constexpr auto Permutations = []() constexpr {
     // clang-format on
 
     std::array<std::array<Square, 64>, SQUARE_NB> permutations{};
-    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    for (Square s = SQ_A0; s <= SQ_I9; ++s)
     {
-        const Square s = static_cast<Square>(focus);
         for (int i = 0; i < 64; ++i)
         {
             const int dr = std::get<0>(offsets[i]);
@@ -123,29 +108,22 @@ constexpr PieceBit& operator|=(PieceBit& a, PieceBit b) { return a = a | b; }
 
 alignas(16) inline constexpr auto PieceToPieceBit = []() constexpr {
     std::array<PieceBit, 16> lut{};
-    lut[W_ROOK]    = PBIT_ROOK;
-    lut[B_ROOK]    = PBIT_ROOK;
-    lut[W_ADVISOR] = PBIT_ADVISOR;
-    lut[B_ADVISOR] = PBIT_ADVISOR;
-    lut[W_CANNON]  = PBIT_CANNON;
-    lut[B_CANNON]  = PBIT_CANNON;
-    lut[W_PAWN]    = PBIT_WHITE_PAWN;
-    lut[B_PAWN]    = PBIT_BLACK_PAWN;
-    lut[W_KNIGHT]  = PBIT_KNIGHT;
-    lut[B_KNIGHT]  = PBIT_KNIGHT;
-    lut[W_BISHOP]  = PBIT_BISHOP;
-    lut[B_BISHOP]  = PBIT_BISHOP;
-    lut[W_KING]    = PBIT_KING;
-    lut[B_KING]    = PBIT_KING;
+    lut[W_ROOK] = lut[B_ROOK] = PBIT_ROOK;
+    lut[W_ADVISOR] = lut[B_ADVISOR] = PBIT_ADVISOR;
+    lut[W_CANNON] = lut[B_CANNON] = PBIT_CANNON;
+    lut[W_KNIGHT] = lut[B_KNIGHT] = PBIT_KNIGHT;
+    lut[W_BISHOP] = lut[B_BISHOP] = PBIT_BISHOP;
+    lut[W_KING] = lut[B_KING] = PBIT_KING;
+    lut[W_PAWN]               = PBIT_WHITE_PAWN;
+    lut[B_PAWN]               = PBIT_BLACK_PAWN;
     return lut;
 }();
 
 // Incoming piece-type mask per focus square (excluding CANNON, which attacks from `second`).
 alignas(64) inline constexpr auto IncomingThreatsMask = []() constexpr {
     std::array<std::array<PieceBit, 64>, SQUARE_NB> masks{};
-    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    for (Square s = SQ_A0; s <= SQ_I9; ++s)
     {
-        const Square s = static_cast<Square>(focus);
         for (int i = 0; i < 64; ++i)
         {
             const Square sq = Permutations[s][i];
@@ -159,7 +137,7 @@ alignas(64) inline constexpr auto IncomingThreatsMask = []() constexpr {
             if (pos == 0)
             {
                 m |= PBIT_ROOK;
-                if (in_same_palace(s, sq))
+                if ((Palace & s) && (Palace & sq))
                     m |= PBIT_KING;
                 if (lane == 2)  // s + SOUTH: white pawn attacks north
                     m |= PBIT_WHITE_PAWN;
@@ -172,12 +150,12 @@ alignas(64) inline constexpr auto IncomingThreatsMask = []() constexpr {
                 m |= PBIT_ROOK;
             else if (pos == 9)
             {
-                if (in_same_palace(s, sq))
+                if ((Palace & s) && (Palace & sq))
                     m |= PBIT_ADVISOR;
             }
             else if (pos == 10)
             {
-                if (same_half(s, sq))
+                if ((rank_of(s) <= RANK_4) == (rank_of(sq) <= RANK_4))
                     m |= PBIT_BISHOP;
             }
             else if (pos == 11 || pos == 12)
@@ -193,82 +171,29 @@ alignas(64) inline constexpr auto IncomingThreatsMask = []() constexpr {
 inline constexpr auto OutgoingThreatsMask = []() constexpr {
     std::array<std::array<u64, SQUARE_NB>, PIECE_NB> masks{};
 
-    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    for (Square s = SQ_A0; s <= SQ_I9; ++s)
     {
-        const Square s = static_cast<Square>(focus);
-
-        masks[W_ROOK][s] = masks[B_ROOK][s] = ORTH_MASK;
-        masks[W_CANNON][s] = masks[B_CANNON][s] = ORTH_MASK;
-        masks[W_KNIGHT][s] = masks[B_KNIGHT][s] = KNIGHT_SLOTS;
-
         masks[W_PAWN][s] =
           (1ULL << 0) | (rank_of(s) >= RANK_5 ? ((1ULL << 16) | (1ULL << 48)) : 0ULL);
         masks[B_PAWN][s] =
           (1ULL << 32) | (rank_of(s) <= RANK_4 ? ((1ULL << 16) | (1ULL << 48)) : 0ULL);
 
-        u64 kingMask    = 0;
-        u64 advisorMask = 0;
-        u64 bishopMask  = 0;
-        for (int d = 0; d < 4; ++d)
-        {
-            const Square orth1 = Permutations[s][d * 16 + 0];
-            if (orth1 != SQ_NONE && in_same_palace(s, orth1))
-                kingMask |= 1ULL << (d * 16 + 0);
-
-            const Square diag1 = Permutations[s][d * 16 + 9];
-            if (diag1 != SQ_NONE && in_same_palace(s, diag1))
-                advisorMask |= 1ULL << (d * 16 + 9);
-
-            const Square diag2 = Permutations[s][d * 16 + 10];
-            if (diag2 != SQ_NONE && same_half(s, diag2))
-                bishopMask |= 1ULL << (d * 16 + 10);
-        }
-
-        masks[W_KING][s] = masks[B_KING][s] = kingMask;
-        masks[W_ADVISOR][s] = masks[B_ADVISOR][s] = advisorMask;
-        masks[W_BISHOP][s] = masks[B_BISHOP][s] = bishopMask;
+        for (int i = 0; i < 64; ++i)
+            for (Piece pc : {W_ROOK, W_CANNON, W_KNIGHT, W_KING, W_ADVISOR, W_BISHOP})
+                if (IncomingThreatsMask[s][i] & (pc == W_CANNON ? PBIT_ROOK : PieceToPieceBit[pc]))
+                    masks[pc][s] = masks[~pc][s] |= 1ULL << i;
     }
     return masks;
-}();
-
-// Valid bishop-eye discovery lanes per focus square: bit d*16+9 is set iff both
-// diag1(d) and opposite diag1(d^2) are on-board and on the same half of the board.
-inline constexpr auto BishopDiscMask = []() constexpr {
-    std::array<u64, SQUARE_NB> masks{};
-    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
-    {
-        const Square s = static_cast<Square>(focus);
-        u64          m = 0;
-        for (int d = 0; d < 4; ++d)
-        {
-            const Square sq1 = Permutations[s][d * 16 + 9];
-            const Square sq2 = Permutations[s][((d + 2) & 3) * 16 + 9];
-            if (sq1 != SQ_NONE && sq2 != SQ_NONE && same_half(sq1, sq2))
-                m |= 1ULL << (d * 16 + 9);
-        }
-        masks[s] = m;
-    }
-    return masks;
-}();
-
-// Valid (attacker, attacked) pairs active in at least one NNUE perspective:
-// keep if valid for WHITE perspective (a, b) or BLACK perspective (~a, ~b).
-inline constexpr auto KeepPairs = []() constexpr {
-    const auto& valid = Eval::NNUE::Features::FullThreats::ValidPairs;
-    std::array<std::array<bool, PIECE_NB>, PIECE_NB> keep{};
-    for (int a = 1; a < PIECE_NB; ++a)
-        for (int b = 1; b < PIECE_NB; ++b)
-            if (a != 8 && b != 8)
-                keep[a][b] = valid[a][b] || valid[a ^ 8][b ^ 8];
-    return keep;
 }();
 
 // 16-byte shuffle LUTs (0xFF = keep, 0x00 = drop) for direct vpshufb on `pieces`.
+// Keep pairs active in at least one NNUE perspective: (a, b) or (~a, ~b).
 alignas(16) inline constexpr auto OutgoingKeepLut = []() constexpr {
+    const auto&                              valid = Eval::NNUE::Features::FullThreats::ValidPairs;
     std::array<std::array<u8, 16>, PIECE_NB> lut{};
     for (int a = 0; a < PIECE_NB; ++a)
         for (int b = 0; b < 16; ++b)
-            lut[a][b] = KeepPairs[a][b] ? 0xFF : 0x00;
+            lut[a][b] = (valid[a][b] || valid[a ^ 8][b ^ 8]) ? 0xFF : 0x00;
     return lut;
 }();
 
@@ -276,7 +201,7 @@ alignas(16) inline constexpr auto IncomingKeepLut = []() constexpr {
     std::array<std::array<u8, 16>, PIECE_NB> lut{};
     for (int victim = 0; victim < PIECE_NB; ++victim)
         for (int attacker = 0; attacker < 16; ++attacker)
-            lut[victim][attacker] = KeepPairs[attacker][victim] ? 0xFF : 0x00;
+            lut[victim][attacker] = OutgoingKeepLut[attacker][victim];
     return lut;
 }();
 
@@ -535,9 +460,8 @@ inline u64 pop_min_sq_bit(u64 b, Square focus) {
     if (!(b & (b - 1)))
         return b;
     const auto& perm    = Permutations[focus];
-    u64         bestBit = b & -b;
-    Square      bestSq  = perm[_tzcnt_u64(bestBit)];
-    b &= b - 1;
+    u64         bestBit = 0;
+    Square      bestSq  = SQ_NONE;
     do
     {
         const u64    bit = b & -b;
@@ -559,10 +483,9 @@ inline u64 pop_min_sq_bit(u64 b, Square focus) {
 // Sentinel bit at the first out-of-board slot of each orthogonal lane.
 alignas(64) inline constexpr auto OrthSentinel = []() constexpr {
     std::array<u64, SQUARE_NB> sentinels{};
-    for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
+    for (Square s = SQ_A0; s <= SQ_I9; ++s)
     {
-        const Square s = static_cast<Square>(focus);
-        u64          m = 0;
+        u64 m = 0;
         for (int lane = 0; lane < 4; ++lane)
         {
             int pos = 0;
