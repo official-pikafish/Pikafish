@@ -23,8 +23,8 @@
 #include <cassert>
 #include <cctype>
 #include <cstddef>
-#include <initializer_list>
 #include <cstring>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -513,25 +513,26 @@ bool Position::legal(Move m) const {
 
     ensure_check_info();
 
-    Bitboard occupied = (pieces() ^ from) | to;
-
-    // If the moving piece is a king, check whether the destination square is
-    // attacked by the opponent.
-    if (type_of(piece_on(from)) == KING)
-        return !(to & threats_by(ALL_PIECES));
-
-    // Moving an unpinned piece cannot expose an attack.
-    if (!checkers() && !(blockers_for_king(us) & from))
+    if (type_of(pc) != KING)
     {
-        // Only a quiet move onto a king ray can create a new cannon screen.
-        if (capture(m) || !(attacks_bb(ROOK, king_square(us)) & to))
-            return true;
+        // Moving an unpinned piece cannot expose an attack.
+        if (!checkers() && !(blockers_for_king(us) & from))
+        {
+            // Only a quiet move onto a king ray can create a new cannon screen.
+            if (capture(m) || !(attacks_bb(ROOK, king_square(us)) & to))
+                return true;
 
-        return !(attacks_bb(CANNON, king_square(us), occupied) & pieces(~us, CANNON));
+            return !(attacks_bb(CANNON, king_square(us), (pieces() ^ from) | to)
+                     & pieces(~us, CANNON));
+        }
+
+        // A non-king move is legal if the king is not under attack after the move.
+        return !(checkers_to(~us, king_square(us), (pieces() ^ from) | to) & ~square_bb(to));
     }
-
-    // A non-king move is legal if the king is not under attack after the move.
-    return !(checkers_to(~us, king_square(us), occupied) & ~square_bb(to));
+    else
+        // If the moving piece is a king, check whether the destination square is
+        // attacked by the opponent.
+        return !(to & threats_by(ALL_PIECES));
 }
 
 
@@ -560,13 +561,10 @@ bool Position::gives_special_check(Move m) const {
 
 
 // Makes a move, and saves all information necessary
-// to a StateInfo object. The move is assumed to be legal. Pseudo-legal
-// moves should be filtered out before this function is called.
+// to a StateInfo object. The move is assumed to be legal.
 // If a pointer to the shared histories is passed, their entries for the
 // new position will be prefetched.
 void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHistories* history) {
-
-    using namespace Eval::NNUE;
 
     assert(m.is_ok());
 
@@ -577,7 +575,6 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // Copy some fields of the old state to our new StateInfo object except the
     // ones which are going to be recalculated from scratch anyway
     std::memcpy(st, previousSt, offsetof(StateInfo, key));
-    st->move = m;
 
     Key k = previousSt->key ^ Zobrist::side;
 
@@ -636,7 +633,6 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         dp.remove_pc = captured;
         dp.remove_sq = capsq;
 
-        // Update hash key
         k ^= Zobrist::psq[captured][capsq];
 
         // Reset rule 60 counter
@@ -647,8 +643,6 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
     // Update hash key
     k ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
-    // Update the key with the final value
-    st->key = dirties.key = k;
 
     // If the moving piece is a pawn, update pawn hash key.
     if (type_of(pc) == PAWN)
@@ -660,6 +654,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         if (type_of(pc) == KNIGHT || type_of(pc) == CANNON)
             st->minorPieceKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
     }
+
+    // Update the key with the final value
+    st->key = dirties.key = k;
 
     // Switch side before prefetching to get correct history entries
     sideToMove = ~sideToMove;
@@ -687,6 +684,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
     clear_extra_bitboards();
 
+    st->move = m;
+
     // Calculate the repetition info. It is the ply distance from the previous
     // occurrence of the same position, negative in the 3-fold case, or zero
     // if the position was not repeated.
@@ -705,7 +704,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
     assert(dp.pc != NO_PIECE);
     assert(!bool(captured) ^ (dp.remove_sq != SQ_NONE));
-    assert(dp.from != SQ_NONE && dp.to != SQ_NONE);
+    assert(dp.from != SQ_NONE);
+    assert(dp.to != SQ_NONE);
 }
 
 
@@ -1201,17 +1201,15 @@ Key Position::key_after(Move m) const {
     Key          k = st->key ^ Zobrist::side ^ Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to]
                    ^ Zobrist::psq[pc][from];
 
-    Key foldMask = 0;
-    if (!captured && st->repWindow >= 3)
-        for (int i = 3; i <= st->repWindow; i += 2)
-            if (stateInfos[(stateIdx - i) & (MAX_HIST - 1)].key == k)
-            {
-                foldMask = make_key(14) << 1;
-                break;
-            }
-
     if (captured)
-        return k ^ foldMask;
+        return k;
+
+    for (int i = 3; i <= st->repWindow; i += 2)
+        if (stateInfos[(stateIdx - i) & (MAX_HIST - 1)].key == k)
+        {
+            k ^= make_key(14) << 1;
+            break;
+        }
 
     int r60 = st->rule60;
     if (r60 >= 13)
@@ -1224,7 +1222,7 @@ Key Position::key_after(Move m) const {
             k ^= make_key((r60 - 14) / 8) << 1;
     }
 
-    return k ^ foldMask;
+    return k;
 }
 
 
@@ -1647,12 +1645,10 @@ u16 Position::chased(Color c) {
 
             if (chase_legal(m))
             {
+                const PieceType targetType = type_of(piece_on(to));
                 // Attacks against stronger pieces
-                if ((attackerType == KNIGHT || attackerType == CANNON)
-                    && type_of(piece_on(to)) == ROOK)
-                    chase |= (1 << idBoard[to]);
-                else if ((attackerType == ADVISOR || attackerType == BISHOP)
-                         && type_of(piece_on(to)) & 1)
+                if (((attackerType == KNIGHT || attackerType == CANNON) && targetType == ROOK)
+                    || ((attackerType == ADVISOR || attackerType == BISHOP) && (targetType & 1)))
                     chase |= (1 << idBoard[to]);
                 // Attacks against potentially unprotected pieces
                 else
@@ -1675,7 +1671,7 @@ u16 Position::chased(Color c) {
                     if (trueChase)
                     {
                         // Exclude mutual/symmetric attacks except pins
-                        if (attackerType == type_of(piece_on(to)))
+                        if (attackerType == targetType)
                         {
                             sideToMove = ~sideToMove;
                             if ((attackerType == KNIGHT && ((between_bb(from, to) ^ to) & pieces()))
@@ -1715,21 +1711,14 @@ Value Position::detect_chases(int d, int ply) {
     {
         if (st->checkersBB)
             return VALUE_DRAW;
-        else if (!chase[~sideToMove])
-        {
-            if (!chase[sideToMove])
-                break;
-            undo_move(st->move, st->capturedPiece);
-            st = &stateInfos[(stateIdx - i - 1) & (MAX_HIST - 1)];
-        }
-        else
-        {
-            u16 after = chased(~sideToMove);
-            undo_move(st->move, st->capturedPiece);
-            st = &stateInfos[(stateIdx - i - 1) & (MAX_HIST - 1)];
-            // Take the exact diff to detect the chase
-            chase[sideToMove] &= after & ~chased(sideToMove);
-        }
+        if (!chase[WHITE] && !chase[BLACK])
+            break;
+
+        const u16 after = chase[~sideToMove] ? chased(~sideToMove) : 0;
+        undo_move(st->move, st->capturedPiece);
+        st = &stateInfos[(stateIdx - i - 1) & (MAX_HIST - 1)];
+        // Take the exact diff to detect the chase
+        chase[sideToMove] = after ? (chase[sideToMove] & after & ~chased(sideToMove)) : 0;
     }
 
     return bool(chase[us]) ^ bool(chase[them]) ? chase[us] ? mated_in(ply) : mate_in(ply)
