@@ -21,7 +21,7 @@
 
 #include <array>
 #include <cassert>
-#include <cstring>
+#include <cstddef>
 #include <iosfwd>
 #include <new>
 #include <optional>
@@ -53,8 +53,9 @@ struct alignas(64) StateInfo {
     int   rule60;
     u16   repWindow;
 
-    // Recomputed by every move, but fits in the first cache line
+    // Recomputed by every move, but they fill the first cache line
     Piece capturedPiece;
+    int   repetition;
 
     // Not copied when making a move (will be recomputed anyhow). A null move keeps the key.
     alignas(64) Key key;
@@ -86,7 +87,6 @@ class Position {
 
     // FEN string input/output
     std::optional<PositionSetError> set(const std::string& fenStr);
-    std::optional<PositionSetError> set(const Position& pos);
     std::string                     fen() const;
 
     // Position representation
@@ -204,9 +204,6 @@ class Position {
     u64   midEncoding[COLOR_NB];
     int   gamePly;
     Color sideToMove;
-
-    // Bloom filter for fast repetition filtering
-    BloomFilter filter;
 
     // Board for chasing detection
     int idBoard[SQUARE_NB];
@@ -326,13 +323,13 @@ inline Bitboard Position::check_squares(PieceType pt) const {
     return st->checkSquares[pt];
 }
 
-inline Key Position::key() const { return adjust_key60(st->key); }
+inline Key Position::key() const {
+    return adjust_key60(st->key) ^ (st->repetition ? make_key(14) << 1 : 0);
+}
 
 template<bool AfterMove>
 inline Key Position::adjust_key60(Key k) const {
-    return (st->rule60 < (14 - AfterMove) ? k
-                                          : k ^ make_key((st->rule60 - (14 - AfterMove)) / 8) << 1)
-         ^ (filter[k] ? make_key(14) << 1 : 0);
+    return st->rule60 < 14 - AfterMove ? k : k ^ make_key((st->rule60 - (14 - AfterMove)) / 8) << 1;
 }
 
 inline Key Position::pawn_key() const { return st->pawnKey ^ sideToMove; }
@@ -483,16 +480,6 @@ inline void Position::capture_piece(Square from, Square to, DirtyThreats* const 
 inline void Position::do_move(Move m) {
     new (&scratchDirties.dirtyThreats) DirtyThreats;
     do_move(m, gives_check(m), scratchDirties);
-}
-
-inline std::optional<PositionSetError> Position::set(const Position& pos) {
-
-    auto err = set(pos.fen());
-
-    // Special cares for bloom filter
-    std::memcpy(&filter, &pos.filter, sizeof(BloomFilter));
-
-    return err;
 }
 
 }  // namespace Stockfish
