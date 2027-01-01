@@ -311,7 +311,7 @@ void ThreadPool::start_thinking(Position& pos, Search::LimitsType limits) {
             th->worker->nmpMinPly                           = 0;
             th->worker->rootDepth                           = 0;
             th->worker->rootMoves                           = rootMoves;
-            th->worker->rootPos.set(pos);
+            th->worker->rootPos.set(pos.fen());
             th->worker->rootPos.copy_state_infos(pos);
         });
     }

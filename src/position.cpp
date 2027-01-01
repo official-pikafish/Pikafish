@@ -333,6 +333,7 @@ void Position::set_state() const {
     st->majorMaterial[WHITE] = st->majorMaterial[BLACK] = VALUE_ZERO;
     st->checkersBB = checkers_to(~sideToMove, king_square(sideToMove));
     st->move       = Move::none();
+    st->repetition = 0;
 
     clear_extra_bitboards();
 
@@ -569,9 +570,6 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
     assert(m.is_ok());
 
-    // Update the bloom filter
-    ++filter[st->key];
-
     StateInfo* previousSt = st;
     stateIdx              = (stateIdx + 1) & (MAX_HIST - 1);
     st                    = &stateInfos[stateIdx];
@@ -689,6 +687,20 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
     clear_extra_bitboards();
 
+    // Calculate the repetition info. It is the ply distance from the previous
+    // occurrence of the same position, negative in the 3-fold case, or zero
+    // if the position was not repeated.
+    st->repetition = 0;
+    for (int i = 4; i <= st->repWindow; i += 2)
+    {
+        StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
+        if (stp->key == st->key && same_placement(i))
+        {
+            st->repetition = stp->repetition ? -i : i;
+            break;
+        }
+    }
+
     assert(pos_is_ok());
 
     assert(dp.pc != NO_PIECE);
@@ -724,9 +736,6 @@ void Position::undo_move(Move m) {
     stateIdx = (stateIdx - 1) & (MAX_HIST - 1);
     st       = &stateInfos[stateIdx];
     --gamePly;
-
-    // Update the bloom filter
-    --filter[st->key];
 
     assert(pos_is_ok());
 }
@@ -1207,11 +1216,17 @@ Key Position::key_after(Move m) const {
     Key          k = st->key ^ Zobrist::side ^ Zobrist::psq[captured][to] ^ Zobrist::psq[pc][to]
                    ^ Zobrist::psq[pc][from];
 
-    const Key filterMask =
-      (filter[k] || ((k ^ st->key) & (BloomFilter::FILTER_SIZE - 1)) == 0) ? make_key(14) << 1 : 0;
+    Key foldMask = 0;
+    if (!captured && st->repWindow >= 3)
+        for (int i = 3; i <= st->repWindow; i += 2)
+            if (stateInfos[(stateIdx - i) & (MAX_HIST - 1)].key == k)
+            {
+                foldMask = make_key(14) << 1;
+                break;
+            }
 
     if (captured)
-        return k ^ filterMask;
+        return k ^ foldMask;
 
     int r60 = st->rule60;
     if (r60 >= 13)
@@ -1224,7 +1239,7 @@ Key Position::key_after(Move m) const {
             k ^= make_key((r60 - 14) / 8) << 1;
     }
 
-    return k ^ filterMask;
+    return k ^ foldMask;
 }
 
 
@@ -1233,9 +1248,6 @@ Key Position::key_after(Move m) const {
 void Position::do_null_move() {
 
     assert(!checkers());
-
-    // Update the bloom filter
-    ++filter[st->key];
 
     StateInfo* previousSt = st;
     stateIdx              = (stateIdx + 1) & (MAX_HIST - 1);
@@ -1255,6 +1267,8 @@ void Position::do_null_move() {
 
     clear_extra_bitboards();
 
+    st->repetition = 0;
+
     assert(pos_is_ok());
 }
 
@@ -1267,9 +1281,6 @@ void Position::undo_null_move() {
     stateIdx   = (stateIdx - 1) & (MAX_HIST - 1);
     st         = &stateInfos[stateIdx];
     sideToMove = ~sideToMove;
-
-    // Update the bloom filter
-    --filter[st->key];
 }
 
 
@@ -1784,7 +1795,7 @@ bool Position::rule_judge(Value& result, int ply) {
         return stateInfos[(stateIdx - d) & (MAX_HIST - 1)];
     };
 
-    if (st->repWindow >= 4 && filter[st->key] >= 1)
+    if (st->repetition)
     {
         int  cnt       = 0;
         bool checkThem = st->checkersBB && previous(2).checkersBB;
@@ -1802,7 +1813,7 @@ bool Position::rule_judge(Value& result, int ply) {
                 if (!checkThem && !checkUs)
                 {
                     // Save the board which is going to be rolled back, so we don't need to do those moves again
-                    std::byte saved[offsetof(Position, filter)];
+                    std::byte saved[offsetof(Position, idBoard)];
                     std::memcpy(saved, (const void*) this, sizeof(saved));
 
                     // Chasing detection
@@ -1820,15 +1831,16 @@ bool Position::rule_judge(Value& result, int ply) {
                     return true;
 
                 // 2 fold mates need further investigations
-                if (filter[st->key] <= 1)
+                if (st->repetition > 0)
                 {
                     // Not exceeding rule 60 and have the same previous step
                     if (st->rule60 < 120 && previous(1).key == previous(i + 1).key
+                        && !(previous(1).repetition && std::abs(previous(1).repetition) < i)
                         && previous(i).capturedPiece == NO_PIECE && previous(i).move == st->move)
                     {
                         // Even if we entering this loop again, it will not lead to a 3 fold repetition
                         int j = 2;
-                        while (j < i && filter[previous(j).key] <= 1)
+                        while (j < i && !previous(j).repetition)
                             ++j;
                         if (j == i)
                             return true;

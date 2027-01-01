@@ -279,16 +279,6 @@ enum Rank : u8 {
     RANK_NB
 };
 
-// For fast repetition checks
-struct BloomFilter {
-    constexpr static u64 FILTER_SIZE = 1 << 14;
-    u8                   operator[](Key key) const { return table[key & (FILTER_SIZE - 1)]; }
-    u8&                  operator[](Key key) { return table[key & (FILTER_SIZE - 1)]; }
-
-   private:
-    u8 table[1 << 14];
-};
-
 // Keep track of what a move changes on the board (used by NNUE)
 struct DirtyPiece {
     Piece  pc;  // this is never allowed to be NO_PIECE
