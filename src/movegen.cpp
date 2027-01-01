@@ -24,26 +24,34 @@
 #include "bitboard.h"
 #include "position.h"
 
-#ifdef USE_AVX512ICL
+#if defined(USE_AVX512ICL)
     #include <immintrin.h>
     #include "geometry.h"
 #endif
 
 namespace Stockfish {
 
-using namespace Attacks;
-
 namespace {
 
-sf_always_inline Move* emit_moves(Move* moveList, Square from, Bitboard b) {
-    u64 lo = u64(b);
+#if defined(USE_AVX512ICL)
+
+sf_always_inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+    return Geometry::emit_near_moves(moveList, from, to_bb);
+}
+
+#else
+
+sf_always_inline Move* splat_moves(Move* moveList, Square from, Bitboard to_bb) {
+    u64 lo = u64(to_bb);
     while (lo)
         *moveList++ = Move(from, pop_lsb(lo));
-    u64 hi = u64(b >> 64);
+    u64 hi = u64(to_bb >> 64);
     while (hi)
         *moveList++ = Move(from, Square(pop_lsb(hi) + 64));
     return moveList;
 }
+
+#endif
 
 template<GenType Type>
 Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers, Bitboard target) {
@@ -57,8 +65,8 @@ Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers
     while (checkers)
     {
         Square s = pop_lsb(checkers);
-        target &= type_of(pos.piece_on(s)) == CANNON ? (between_bb(ksq, s) & ~occupied) | s
-                                                     : between_bb(ksq, s);
+        target &= type_of(pos.piece_on(s)) == CANNON ? (Attacks::between_bb(ksq, s) & ~occupied) | s
+                                                     : Attacks::between_bb(ksq, s);
     }
 
     // Placing a piece between an unobstructed cannon and our king creates a check.
@@ -66,11 +74,11 @@ Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers
     if constexpr (Type != CAPTURES)
         if (target)
         {
-            Bitboard cannons = attacks_bb(ROOK, ksq) & pos.pieces(~us, CANNON);
+            Bitboard cannons = Attacks::attacks_bb(ROOK, ksq) & pos.pieces(~us, CANNON);
             while (cannons)
             {
                 Square   s       = pop_lsb(cannons);
-                Bitboard between = between_bb(ksq, s) ^ square_bb(s);
+                Bitboard between = Attacks::between_bb(ksq, s) ^ s;
                 if (!(between & occupied))
                     target &= ~between;
             }
@@ -124,18 +132,10 @@ Move* generate_moves(const Position& pos,
                 mask |= (o - LANE_ONE) & ~o;
             }
 
-            if constexpr (Type == CAPTURES)
-                if (!(constrained & from))
-                {
-                    moveList = emit_orth_captures(moveList, from, squares, mask);
-                    continue;
-                }
-
-            if (!mask)
-                continue;
-
             if (constrained & from)
             {
+                if (!mask)
+                    continue;
                 const Bitboard occupied = pos.pieces() ^ from;
                 const Bitboard legal    = legal_targets<Type>(
                   pos, occupied, pos.checkers_to(~us, pos.king_square(us), occupied), target);
@@ -145,12 +145,13 @@ Move* generate_moves(const Position& pos,
             }
             else if (hasSafeMask)
             {
-                if (!safeTarget)
+                if (!mask || !safeTarget)
                     continue;
                 mask &= ray_bitboard_mask(squares, safeTarget);
             }
 
-            moveList = emit_orth_moves(moveList, from, squares, mask);
+            moveList = Type == CAPTURES ? emit_orth_captures(moveList, from, squares, mask)
+                                        : emit_orth_moves(moveList, from, squares, mask);
         }
 
         return moveList;
@@ -163,18 +164,20 @@ Move* generate_moves(const Position& pos,
     {
         const Square   from          = pop_lsb(bb);
         const bool     isConstrained = bool(constrained & from);
-        const Bitboard moveTarget    = Type == CAPTURES || isConstrained ? target : safeTarget;
+        const Bitboard moveTarget    = isConstrained ? target : safeTarget;
         Bitboard       b;
         if constexpr (Pt != CANNON)
-            b = (Pt != PAWN ? attacks_bb(Pt, from, pos.pieces()) : attacks_bb(PAWN, from, us))
+            b = (Pt != PAWN ? Attacks::attacks_bb(Pt, from, pos.pieces())
+                            : Attacks::attacks_bb(PAWN, from, us))
               & moveTarget;
         else if constexpr (Type == CAPTURES)
-            b = attacks_bb(CANNON, from, pos.pieces()) & moveTarget;
+            b = Attacks::attacks_bb(CANNON, from, pos.pieces()) & moveTarget;
         else if constexpr (Type == QUIETS)
-            b = attacks_bb(ROOK, from, pos.pieces()) & moveTarget;
+            b = Attacks::attacks_bb(ROOK, from, pos.pieces()) & moveTarget;
         else
         {
-            const auto [rookAtt, cannonAtt] = SliderMagics[from].attack_bb_both(from, pos.pieces());
+            const auto [rookAtt, cannonAtt] =
+              Attacks::SliderMagics[from].attack_bb_both(from, pos.pieces());
             b = ((cannonAtt & pos.pieces(~us)) | (rookAtt & ~pos.pieces())) & moveTarget;
         }
 
@@ -185,15 +188,7 @@ Move* generate_moves(const Position& pos,
                                     pos.checkers_to(~us, pos.king_square(us), occupied), b);
         }
 
-#ifdef USE_AVX512ICL
-        if constexpr (Type != EVASIONS)
-        {
-            moveList = Geometry::emit_near_moves(moveList, from, b);
-            continue;
-        }
-#endif
-
-        moveList = emit_moves(moveList, from, b);
+        moveList = splat_moves(moveList, from, b);
     }
 
     return moveList;
@@ -227,7 +222,7 @@ Move* generate(const Position& pos, Move* moveList) {
         // Moving a checking cannon's screen also changes the set of legal targets.
         Bitboard checkers = pos.checkers() & pos.pieces(~us, CANNON);
         while (checkers)
-            constrained |= between_bb(ksq, pop_lsb(checkers)) & pos.pieces(us);
+            constrained |= Attacks::between_bb(ksq, pop_lsb(checkers));
     }
 
     Bitboard safeTarget = target;
@@ -236,7 +231,8 @@ Move* generate(const Position& pos, Move* moveList) {
                                          Type == EVASIONS ? pos.checkers() : Bitboard(0), target);
 
     // Skip piece types with no enemy capture targets.
-    const bool pawns   = Type != CAPTURES || (target & pawn_attacks_bb(us, pos.pieces(us, PAWN)));
+    const bool pawns =
+      Type != CAPTURES || (target & Attacks::pawn_attacks_bb(us, pos.pieces(us, PAWN)));
     const bool bishops = Type != CAPTURES || (target & BishopBB[us]);
     const bool palace  = Type != CAPTURES || (target & Palace & HalfBB[us]);
 
@@ -254,14 +250,9 @@ Move* generate(const Position& pos, Move* moveList) {
     if (!palace)
         return moveList;
 
-    Bitboard b = attacks_bb(KING, ksq) & target;
+    Bitboard b = Attacks::attacks_bb(KING, ksq) & target;
     if (b)
-        b &= ~pos.threats_by(ALL_PIECES);
-#ifdef USE_AVX512ICL
-    moveList = Geometry::emit_near_moves(moveList, ksq, b);
-#else
-    moveList = emit_moves(moveList, ksq, b);
-#endif
+        moveList = splat_moves(moveList, ksq, b & ~pos.threats_by(ALL_PIECES));
 
     return moveList;
 }
@@ -272,6 +263,7 @@ template Move* generate<QUIETS>(const Position&, Move*);
 template Move* generate<EVASIONS>(const Position&, Move*);
 
 // generate<ALL> generates all the legal moves in the given position
+
 template<>
 Move* generate<ALL>(const Position& pos, Move* moveList) {
     return pos.checkers() ? generate<EVASIONS>(pos, moveList)
