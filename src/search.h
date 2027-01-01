@@ -103,6 +103,7 @@ struct Stack {
     int                       reduction;
     int                       priorNMPFailHigh;
     Value                     evalRecord;
+    int                       siblingGain;
 };
 
 

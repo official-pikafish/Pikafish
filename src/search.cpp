@@ -780,6 +780,7 @@ Value Search::Worker::search(
     (ss + 2)->cutoffCnt = 0;
     (ss + 1)->priorNMPFailHigh = 0;
     ss->evalRecord             = VALUE_NONE;
+    ss->siblingGain            = (ss - 2)->siblingGain;
 
     bestValue = -VALUE_INFINITE;
     maxValue  = VALUE_INFINITE;
@@ -915,6 +916,17 @@ Value Search::Worker::search(
     if ((ss - 1)->currentMove.is_ok() && !(ss - 1)->inCheck && !priorCapture)
     {
         int evalDiff = std::clamp(-staticEvalDiff, -109, 185) + 35;
+
+        // Judge the move against its siblings, as a pending threat can make every
+        // move lose eval. The running average of the siblings starts from the one
+        // two plies earlier.
+        const int baseline = (ss - 1)->siblingGain;
+        (ss - 1)->siblingGain += (evalDiff - baseline) / 4;
+        evalDiff -= baseline;
+
+        if ((ss - 2)->currentMove.is_ok())
+            (*(ss - 2)->continuationHistory)[pos.piece_on(prevSq)][prevSq] << evalDiff * 4 + 112;
+
         mainHistory[~us][(ss - 1)->currentMove.raw()] << evalDiff * 13;
         if (!ttHit && type_of(pos.piece_on(prevSq)) != PAWN)
             sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << evalDiff * 12;
