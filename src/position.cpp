@@ -1293,36 +1293,29 @@ bool Position::see_ge(Move m, int threshold) const {
 #ifdef USE_AVX2
     using namespace Geometry;
 
-    const RayBytes squares      = rayspace_permutation_for(to);
-    const RayBytes pieces_v     = permute_board(squares, load_board(board));
-    u64            occupied     = non_zero(pieces_v) & slots_without(from, squares);
-    const u64      initOccupied = occupied;
-    const RayBytes pbit         = convert_pieces_to_pbit(pieces_v);
-    const u64      isBlack      = is_black_mask(pieces_v);
+    const RayBytes squares  = rayspace_permutation_for(to);
+    const RayBytes pieces_v = permute_board_without(from, squares, load_board(board));
+    u64            occupied = non_zero(pieces_v);
+    const RayBytes pbit     = convert_pieces_to_pbit(pieces_v);
+    const u64      isBlack  = is_black_mask(pieces_v);
 
     const u64 occ_orth    = occupied & ORTH_MASK;
     const u64 first       = find_first(occ_orth);
     const u64 second      = find_first(occ_orth ^ first);
     const u64 diag1_empty = (~occupied) & DIAG1_MASK;
 
-    const RayBytes inMask   = load_bytes(IncomingThreatsMask[to].data());
-    const u64      staticIn = mask_test_bytes(occupied, pbit, inMask);
-    const u64      isCannon = mask_test_pbit(occ_orth, pbit, PBIT_CANNON);
-    const u64      isKing   = mask_test_pbit(occ_orth, pbit, PBIT_KING);
-
-    u64 nonCannons = staticIn & non_cannon_reachable(first, diag1_empty);
-    u64 cannons    = second & isCannon;
+    const u64 staticIn = test_bytes(pbit, load_bytes(IncomingThreatsMask[to].data()));
+    const u64 isCannon = test_pbit(pbit, PBIT_CANNON);
+    const u64 isKing   = test_pbit(pbit, PBIT_KING) & ORTH_MASK;
 
     // Flying general: if a king attacks `to` directly, include orthogonal king X-rays.
-    const bool kingAttacks = (nonCannons & isKing) != 0;
-    if (kingAttacks)
-        nonCannons |= first & isKing;
-
-    u64 attackers = nonCannons | cannons;
+    const u64 allNonCannon = (staticIn & isKing) ? (staticIn | isKing) : staticIn;
 
     // Fast exit when the opponent has no attackers to `to`.
-    Color stm          = ~sideToMove;
-    u64   stmAttackers = attackers & (stm == BLACK ? isBlack : ~isBlack);
+    Color stm = ~sideToMove;
+    u64   stmAttackers =
+      ((allNonCannon & non_cannon_reachable(first, diag1_empty)) | (second & isCannon))
+      & (stm == BLACK ? isBlack : ~isBlack);
     if (!stmAttackers)
         return true;
 
@@ -1332,31 +1325,19 @@ bool Position::see_ge(Move m, int threshold) const {
         && (piece_on(to) || !aligned(from, to, king_square(stm))) && !(stmAttackers &= isKing))
         return true;
 
-    // Ordered by ascending SEE value: PAWN(0), BISHOP(1), ADVISOR(2), CANNON(3), KNIGHT(4), ROOK(5), KING(6).
+    const u64 isRook   = test_pbit(pbit, PBIT_ROOK);
+    const u64 pawnMask = ORTH1_MASK & ~(isRook | isKing);
+
+    #ifdef USE_AVX512ICL
+    // Ordered by SEE capture priority: PAWN(0), BISHOP(1), ADVISOR(2), CANNON(3), KNIGHT(4), ROOK(5), KING(6).
     static constexpr int SeeValues[8] = {
       PawnValue, BishopValue, AdvisorValue, CannonValue, KnightValue, RookValue, 0, 0};
 
-    // Note: when kingAttacks is false, no king sits at ORTH1_MASK in `staticIn`, so
-    // `ORTH1_MASK & ~rookOrFlyKing` always isolates pawn attackers in `stmAttackers`.
-    const u64 isRook        = mask_test_pbit(occ_orth, pbit, PBIT_ROOK);
-    const u64 rookOrFlyKing = kingAttacks ? (isRook | isKing) : isRook;
-    const u64 allNonCannon  = staticIn | (kingAttacks ? isKing : 0ULL);
-
-    #ifdef USE_AVX512ICL
     // Insert the variable masks in registers to avoid a 64-byte load stalling on scalar stores.
     __m512i pieceMasks = _mm512_setr_epi64(0, DIAG2_MASK, DIAG1_MASK, 0, KNIGHT_SLOTS, 0, -1, 0);
-    pieceMasks         = _mm512_mask_set1_epi64(pieceMasks, 1 << 0, ORTH1_MASK & ~rookOrFlyKing);
+    pieceMasks         = _mm512_mask_set1_epi64(pieceMasks, 1 << 0, pawnMask);
     pieceMasks         = _mm512_mask_set1_epi64(pieceMasks, 1 << 3, isCannon);
     pieceMasks         = _mm512_mask_set1_epi64(pieceMasks, 1 << 5, isRook);
-    #else
-    const __m256i pmLo = _mm256_setr_epi64x(
-      static_cast<long long>(ORTH1_MASK & ~rookOrFlyKing), static_cast<long long>(DIAG2_MASK),
-      static_cast<long long>(DIAG1_MASK), static_cast<long long>(isCannon));
-    const __m256i   pmHi = _mm256_setr_epi64x(static_cast<long long>(KNIGHT_SLOTS),
-                                              static_cast<long long>(isRook), -1LL, 0LL);
-    alignas(32) u64 maskArr[8];
-    _mm256_store_si256(reinterpret_cast<__m256i*>(maskArr), pmLo);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(maskArr + 4), pmHi);
     #endif
 
     // Lazily project 128-bit pinners/blockers into rayspace only when a side has active pinners.
@@ -1378,10 +1359,10 @@ bool Position::see_ge(Move m, int threshold) const {
             if (!(pinnerReady & flag))
             {
                 pinnerReady |= flag;
-                if (const Bitboard p = rawP & (pieces() ^ from ^ to))
+                if (const Bitboard p = rawP & ~(from | to))
                 {
                     const RayBytes sq   = rayspace_permutation_for(to);
-                    const u64      proj = ray_bitboard_mask(sq, p) & initOccupied;
+                    const u64      proj = ray_bitboard_mask(sq, p);
                     rp                  = int(_mm_popcnt_u64(proj)) == popcount(p) ? proj : ~0ULL;
                     rb                  = ray_bitboard_mask(sq, blockers_for_king(stm));
                 }
@@ -1402,27 +1383,34 @@ bool Position::see_ge(Move m, int threshold) const {
     #ifdef USE_AVX512ICL
         const __m512i byType =
           _mm512_and_si512(pieceMasks, _mm512_set1_epi64(static_cast<long long>(stmAttackers)));
-        const u8  hitMask = _mm512_test_epi64_mask(byType, byType);
-        const int nextIdx = static_cast<int>(_tzcnt_u32(hitMask));
+        const u8   hitMask   = _mm512_test_epi64_mask(byType, byType);
+        const int  nextIdx   = static_cast<int>(_tzcnt_u32(hitMask));
+        const bool isKingCap = nextIdx == 6;
 
-        if (nextIdx != 6 && (swap = SeeValues[nextIdx] - swap) < res)
+        if (!isKingCap && (swap = SeeValues[nextIdx] - swap) < res)
             break;
 
         const u64 leastValuable = static_cast<u64>(
           _mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_maskz_compress_epi64(hitMask, byType))));
     #else
-        const __m256i stmV    = _mm256_set1_epi64x(static_cast<long long>(stmAttackers));
-        const __m256i zero    = _mm256_setzero_si256();
-        const u32     z0      = static_cast<u32>(_mm256_movemask_pd(
-          _mm256_castsi256_pd(_mm256_cmpeq_epi64(_mm256_and_si256(pmLo, stmV), zero))));
-        const u32     z1      = static_cast<u32>(_mm256_movemask_pd(
-          _mm256_castsi256_pd(_mm256_cmpeq_epi64(_mm256_and_si256(pmHi, stmV), zero))));
-        const int     nextIdx = static_cast<int>(_tzcnt_u32(~(z0 | (z1 << 4))));
+        u64 leastValuable = stmAttackers;
+        int nextVal       = 0;
+        if (const u64 cand = stmAttackers & isRook)
+            leastValuable = cand, nextVal = RookValue;
+        if (const u64 cand = stmAttackers & KNIGHT_SLOTS)
+            leastValuable = cand, nextVal = KnightValue;
+        if (const u64 cand = stmAttackers & isCannon)
+            leastValuable = cand, nextVal = CannonValue;
+        if (const u64 cand = stmAttackers & DIAG1_MASK)
+            leastValuable = cand, nextVal = AdvisorValue;
+        if (const u64 cand = stmAttackers & DIAG2_MASK)
+            leastValuable = cand, nextVal = BishopValue;
+        if (const u64 cand = stmAttackers & pawnMask)
+            leastValuable = cand, nextVal = PawnValue;
 
-        if (nextIdx != 6 && (swap = SeeValues[nextIdx] - swap) < res)
+        const bool isKingCap = nextVal == 0;
+        if (!isKingCap && (swap = nextVal - swap) < res)
             break;
-
-        const u64 leastValuable = stmAttackers & maskArr[nextIdx];
     #endif
         occupied ^= pop_min_sq_bit(leastValuable, to);
 
@@ -1430,14 +1418,13 @@ bool Position::see_ge(Move m, int threshold) const {
         const u64 f1 = find_first(oo);
         const u64 f2 = find_first(oo ^ f1);
         const u64 d1 = (~occupied) & DIAG1_MASK;
-        attackers    = (allNonCannon & non_cannon_reachable(f1, d1)) | (f2 & isCannon);
 
-        stm = ~stm;
-        attackers &= occupied;
-        stmAttackers = attackers & (stm == BLACK ? isBlack : ~isBlack);
+        stm          = ~stm;
+        stmAttackers = ((allNonCannon & non_cannon_reachable(f1, d1)) | (f2 & isCannon)) & occupied
+                     & (stm == BLACK ? isBlack : ~isBlack);
 
         // If we "capture" with the king but the opponent still has attackers, reverse the result.
-        if (nextIdx == 6)
+        if (isKingCap)
             return stmAttackers ? res ^ 1 : res;
 
         if (!stmAttackers)
@@ -1487,17 +1474,17 @@ bool Position::see_ge(Move m, int threshold) const {
 
         res ^= 1;
 
-        // Locate and remove the next least valuable attacker, and add to the
-        // bitboard 'attackers' any protential attackers when it is removed.
+        // Locate and remove the next least valuable attacker, and add to
+        // the bitboard 'attackers' any potential attackers when it is removed.
         if ((bb = stmAttackers & pieces(PAWN)))
         {
             if ((swap = PawnValue - swap) < res)
                 break;
             occupied ^= least_significant_square_bb(bb);
 
-            nonCannons |=
-              attacks_bb(ROOK, to, occupied) & (kingAttacks ? pieces(KING, ROOK) : pieces(ROOK));
-            cannons   = attacks_bb(CANNON, to, occupied) & pieces(CANNON);
+            const auto [rookAtt, cannonAtt] = SliderMagics[to].attack_bb_both(to, occupied);
+            nonCannons |= rookAtt & (kingAttacks ? pieces(KING, ROOK) : pieces(ROOK));
+            cannons   = cannonAtt & pieces(CANNON);
             attackers = nonCannons | cannons;
         }
 
@@ -1540,9 +1527,9 @@ bool Position::see_ge(Move m, int threshold) const {
             swap = RookValue - swap;
             occupied ^= least_significant_square_bb(bb);
 
-            nonCannons |=
-              attacks_bb(ROOK, to, occupied) & (kingAttacks ? pieces(KING, ROOK) : pieces(ROOK));
-            cannons   = attacks_bb(CANNON, to, occupied) & pieces(CANNON);
+            const auto [rookAtt, cannonAtt] = SliderMagics[to].attack_bb_both(to, occupied);
+            nonCannons |= rookAtt & (kingAttacks ? pieces(KING, ROOK) : pieces(ROOK));
+            cannons   = cannonAtt & pieces(CANNON);
             attackers = nonCannons | cannons;
         }
 
@@ -1551,8 +1538,9 @@ bool Position::see_ge(Move m, int threshold) const {
             // If we "capture" with the king but the opponent still has attackers,
             // reverse the result.
             occupied ^= stmAttackers;
-            nonCannons |= attacks_bb(ROOK, to, occupied) & pieces(KING, ROOK);
-            cannons   = attacks_bb(CANNON, to, occupied) & pieces(CANNON);
+            const auto [rookAtt, cannonAtt] = SliderMagics[to].attack_bb_both(to, occupied);
+            nonCannons |= rookAtt & pieces(KING, ROOK);
+            cannons   = cannonAtt & pieces(CANNON);
             attackers = (nonCannons | cannons) & occupied;
             return (attackers & ~pieces(stm)) ? res ^ 1 : res;
         }

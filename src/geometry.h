@@ -264,17 +264,10 @@ inline RayBytes lookup(const void* table, RayBytes v) {
 
 inline u64 sign_mask(RayBytes v) { return _mm512_movepi8_mask(v); }
 inline u64 test_bytes(RayBytes v, RayBytes w) { return _mm512_test_epi8_mask(v, w); }
-inline u64 mask_test_bytes(u64 mask, RayBytes v, RayBytes w) {
-    return _mm512_mask_test_epi8_mask(mask, v, w);
-}
 inline u64 non_zero(RayBytes v) { return _mm512_test_epi8_mask(v, v); }
 
 inline u64 test_pbit(RayBytes pbit, PieceBit bit) {
     return test_bytes(pbit, _mm512_set1_epi8(static_cast<char>(bit)));
-}
-
-inline u64 mask_test_pbit(u64 mask, RayBytes pbit, PieceBit bit) {
-    return _mm512_mask_test_epi8_mask(mask, pbit, _mm512_set1_epi8(static_cast<char>(bit)));
 }
 
 inline u64 is_black_mask(RayBytes pieces) {
@@ -363,10 +356,6 @@ inline u64 test_bytes(const RayBytes& v, const RayBytes& w) {
     return ~sign_mask(equal({_mm256_and_si256(v.lo, w.lo), _mm256_and_si256(v.hi, w.hi)}, 0));
 }
 
-inline u64 mask_test_bytes(u64 mask, const RayBytes& v, const RayBytes& w) {
-    return test_bytes(v, w) & mask;
-}
-
 inline u64 non_zero(const RayBytes& v) { return ~sign_mask(equal(v, 0)); }
 
 constexpr int shift_to_sign(PieceBit bit) {
@@ -381,10 +370,6 @@ inline u64 test_pbit(const RayBytes& pbit, PieceBit bit) {
     if (n == 0)
         return sign_mask(pbit);
     return sign_mask({_mm256_slli_epi16(pbit.lo, n), _mm256_slli_epi16(pbit.hi, n)});
-}
-
-inline u64 mask_test_pbit(u64 mask, const RayBytes& pbit, PieceBit bit) {
-    return test_pbit(pbit, bit) & mask;
 }
 
 // Piece color is bit 3 (0x08); shifting left by 4 moves it into each byte's sign bit.
