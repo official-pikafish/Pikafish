@@ -1221,10 +1221,8 @@ moves_loop:  // When in check, search starts here
 
                 if (!ss->inCheck && value > ss->staticEval)
                 {
-                    const int bonus =
-                      std::clamp(int(value - ss->staticEval) * 660 / 1024,
-                                 -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
-                    update_correction_history(pos, ss, *this, 1024 * bonus / 1024);
+                    const int bonus = std::min((value - ss->staticEval) * 660 / 1024, 256);
+                    update_correction_history(pos, ss, *this, bonus);
                 }
 
                 return value;
