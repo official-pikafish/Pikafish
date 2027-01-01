@@ -20,6 +20,8 @@
 
 #include "k6h4.h"
 
+#include <cassert>
+
 #include "../../bitboard.h"
 #include "../../misc.h"
 #include "../../position.h"
@@ -42,55 +44,37 @@ constexpr auto PSQOffsets = [] {
     return t;
 }();
 
-// King bucket and mirror flag indexed by [ksq][oksq][midMirror]
-const auto KingBuckets = [] {
+// Stored as (mirror << 3 | bucket); odd buckets (1, 3, 5) are on FILE_E.
 #define M(s) ((1 << 3) | s)
-    // Stored as (mirror << 3 | bucket)
-    constexpr u8 BaseBuckets[SQUARE_NB] = {
-      // clang-format off
-      0,  0,  0,  0,  1, M(0),  0,  0,  0,
-      0,  0,  0,  2,  3, M(2),  0,  0,  0,
-      0,  0,  0,  4,  5, M(4),  0,  0,  0,
-      0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-      0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-      0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-      0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-      0,  0,  0,  4,  5, M(4),  0,  0,  0,
-      0,  0,  0,  2,  3, M(2),  0,  0,  0,
-      0,  0,  0,  0,  1, M(0),  0,  0,  0,
-      // clang-format on
-    };
+constexpr u8 BaseBuckets[SQUARE_NB] = {
+  // clang-format off
+  0,  0,  0,  0,  1, M(0),  0,  0,  0,
+  0,  0,  0,  2,  3, M(2),  0,  0,  0,
+  0,  0,  0,  4,  5, M(4),  0,  0,  0,
+  0,  0,  0,  0,  0,   0 ,  0,  0,  0,
+  0,  0,  0,  0,  0,   0 ,  0,  0,  0,
+  0,  0,  0,  0,  0,   0 ,  0,  0,  0,
+  0,  0,  0,  0,  0,   0 ,  0,  0,  0,
+  0,  0,  0,  4,  5, M(4),  0,  0,  0,
+  0,  0,  0,  2,  3, M(2),  0,  0,  0,
+  0,  0,  0,  0,  1, M(0),  0,  0,  0,
+  // clang-format on
+};
 #undef M
-    MultiArray<std::pair<int, bool>, SQUARE_NB, SQUARE_NB, 2> v{};
-    for (u8 ksq = SQ_A0; ksq <= SQ_I9; ++ksq)
-        for (u8 oksq = SQ_A0; oksq <= SQ_I9; ++oksq)
-            for (u8 midm = 0; midm <= 1; ++midm)
-            {
-                u8   king_bucket_         = BaseBuckets[ksq];
-                int  king_bucket          = king_bucket_ & 0x7;
-                int  oking_bucket         = BaseBuckets[oksq] & 0x7;
-                bool mirror               = (king_bucket_ >> 3)
-                                         || ((king_bucket & 1)
-                                             && ((BaseBuckets[oksq] >> 3) || (bool(oking_bucket & 1) && midm)));
-                v[ksq][oksq][midm].first  = king_bucket;
-                v[ksq][oksq][midm].second = mirror;
-            }
-    return v;
-}();
 
 }  // namespace
 
-bool K6H4::requires_mid_mirror(const Position& pos, Color c) {
-    return ((1ULL << 63) & pos.mid_encoding(c) & pos.mid_encoding(~c))
-        && (pos.mid_encoding(c) < BalanceEncoding
-            || (pos.mid_encoding(c) == BalanceEncoding && pos.mid_encoding(~c) < BalanceEncoding));
-}
-
 // Get king bucket and mirror
 std::pair<int, bool> K6H4::make_king_bucket(Color perspective, const Position& pos) {
-    const Square ksq  = pos.king_square(perspective);
-    const Square oksq = pos.king_square(~perspective);
-    return KingBuckets[ksq][oksq][requires_mid_mirror(pos, perspective)];
+    const u8  b    = BaseBuckets[pos.king_square(perspective)];
+    const u8  ob   = BaseBuckets[pos.king_square(~perspective)];
+    const u64 us   = pos.mid_encoding(perspective);
+    const u64 them = pos.mid_encoding(~perspective);
+    assert(!(b & ob & 1) || ((1ULL << 63) & us & them));
+    const bool midMirror =
+      (us < BalanceEncoding) | ((us == BalanceEncoding) & (them < BalanceEncoding));
+    const bool mirror = bool(b >> 3) | (bool(b & 1) & (bool(ob >> 3) | (bool(ob & 1) & midMirror)));
+    return {b & 7, mirror};
 }
 
 // Index of a feature within its block for a given king position and another piece on
@@ -116,40 +100,31 @@ void K6H4::list_changed_rows(Color             perspective,
                    add != takeBack);
     };
 
+    assert(diff.to != SQ_NONE);
     push(diff.from, diff.pc, false);
-
-    if (diff.to != SQ_NONE)
-        push(diff.to, diff.pc, true);
+    push(diff.to, diff.pc, true);
 
     if (diff.remove_sq != SQ_NONE)
         push(diff.remove_sq, diff.remove_pc, false);
 }
 
 int K6H4::block(const Position& pos, Color perspective) {
-    static constexpr auto AttackBucket = []() {
-        MultiArray<int, 3, 3, 3> v{};
-        for (u8 rook = 0; rook <= 2; ++rook)
-            for (u8 knight = 0; knight <= 2; ++knight)
-                for (u8 cannon = 0; cannon <= 2; ++cannon)
-                    v[rook][knight][cannon] = bool(rook) * 2 + bool(knight + cannon);
-        return v;
-    }();
+    return bool(pos.count<ROOK>(perspective)) * 2
+         + bool(pos.count<KNIGHT>(perspective) + pos.count<CANNON>(perspective));
+}
 
-    return AttackBucket[pos.count<ROOK>(perspective)][pos.count<KNIGHT>(perspective)]
-                       [pos.count<CANNON>(perspective)];
+int K6H4::block_state(const Position& pos, Color perspective) {
+    return (block(pos, perspective) << 1) | make_king_bucket(perspective, pos).second;
 }
 
 K6H4::BlockState K6H4::block_state(const Position& pos) {
-    BlockState state;
-    for (Color c : {WHITE, BLACK})
-        state[c] = {u8(block(pos, c)), make_king_bucket(c, pos).second};
-    return state;
+    return {u8(block_state(pos, WHITE)), u8(block_state(pos, BLACK))};
 }
 
 bool K6H4::requires_refresh(const DiffType& diff,
                             Color           perspective,
-                            Block           blockBefore,
-                            Block           blockAfter) {
+                            int             blockBefore,
+                            int             blockAfter) {
     return diff.pc == make_piece(perspective, KING) || blockBefore != blockAfter;
 }
 

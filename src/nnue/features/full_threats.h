@@ -44,10 +44,6 @@ class FullThreats {
     static constexpr IndexType RowCount = 54132;
     static std::vector<u16>    features_of_rows();
 
-    // Maximum number of simultaneously active features.
-    static constexpr IndexType MaxActiveDimensions = 83;
-    using DiffType                                 = DirtyThreats;
-
     // clang-format off
     static constexpr bool ValidPairs[PIECE_NB][PIECE_NB] = {
       //    R   A   C   P   N   B   K   _   r   a   c   p   n   b   k
@@ -69,6 +65,10 @@ class FullThreats {
       { 0,  0,  0,  1,  1,  1,  0,  0,  0,  0,  1,  1,  0,  1,  1,  0}, // k
     };
     // clang-format on
+
+    // Maximum number of simultaneously active features.
+    static constexpr IndexType MaxActiveDimensions = 83;
+    using DiffType                                 = DirtyThreats;
 
     // List the rows of all active features, as rows to add
     static void list_active_rows(Color                   perspective,

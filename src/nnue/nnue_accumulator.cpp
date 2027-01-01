@@ -21,8 +21,8 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdint>
 #include <new>
-#include <utility>
 
 #include "../bitboard.h"
 #include "../misc.h"
@@ -129,9 +129,7 @@ usize AccumulatorStack::find_last_usable_accumulator(Color           perspective
                                                      const Position& pos) const noexcept {
 
     // All traversed states must use the current block and mirror orientation.
-    const PSQFeatureSet::Block psqBlock = {
-      u8(PSQFeatureSet::block(pos, perspective)),
-      PSQFeatureSet::make_king_bucket(perspective, pos).second};
+    const int psqBlock = PSQFeatureSet::block_state(pos, perspective);
 
     for (usize curr_idx = size - 1; curr_idx > 0; curr_idx--)
     {
@@ -139,7 +137,7 @@ usize AccumulatorStack::find_last_usable_accumulator(Color           perspective
             return curr_idx;
 
         const auto& dirtyPiece = accumulators[curr_idx].dirtyPiece;
-        const auto& before     = accumulators[curr_idx].blockBefore[perspective];
+        const int   before     = accumulators[curr_idx].blockBefore[perspective];
 
         // Threat feature set refreshes require a change in mirror orientation, i.e.,
         // a subset of K6H4 refreshes
@@ -748,14 +746,9 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                       AccumulatorState&         accumulator,
                                       AccumulatorCaches&        cache) {
 
-    auto [bucket, mirror] = PSQFeatureSet::make_king_bucket(perspective, pos);
-
-    auto cache_index = AccumulatorCaches::KingCacheMaps[pos.king_square(perspective)];
-    if (cache_index < 3 && mirror)
-        cache_index += 9;
-
-    const int   psqBlock   = PSQFeatureSet::block(pos, perspective);
-    auto&       entry      = cache[psqBlock][cache_index][perspective];
+    const int psqBlock     = PSQFeatureSet::block(pos, perspective);
+    auto [bucket, mirror]  = PSQFeatureSet::make_king_bucket(perspective, pos);
+    auto&       entry      = cache[psqBlock][bucket * 2 + mirror][perspective];
     const auto* thrWeights = featureTransformer.threatWeights.data();
 
     update_cache_entry(entry, perspective, bucket, mirror, pos.piece_array(), pos.pieces(),

@@ -52,22 +52,6 @@ struct alignas(CacheLineSize) Accumulator {
 // This idea was first described by Luecx (author of Koivisto) and
 // is commonly referred to as "Finny Tables".
 struct AccumulatorCaches {
-
-    // clang-format off
-    static constexpr u8 KingCacheMaps[SQUARE_NB] = {
-      0,  0,  0,  6,  0,  3,  0,  0,  0,
-      0,  0,  0,  7,  1,  4,  0,  0,  0,
-      0,  0,  0,  8,  2,  5,  0,  0,  0,
-      0,  0,  0,  0,  0,  0,  0,  0,  0,
-      0,  0,  0,  0,  0,  0,  0,  0,  0,
-      0,  0,  0,  0,  0,  0,  0,  0,  0,
-      0,  0,  0,  0,  0,  0,  0,  0,  0,
-      0,  0,  0,  8,  2,  5,  0,  0,  0,
-      0,  0,  0,  7,  1,  4,  0,  0,  0,
-      0,  0,  0,  6,  0,  3,  0,  0,  0,
-    };
-    // clang-format on
-
     template<typename Network>
     AccumulatorCaches(const Network& network) {
         clear(network);
@@ -98,7 +82,9 @@ struct AccumulatorCaches {
     auto&       operator[](int psqBlock) { return entries[psqBlock]; }
     const auto& operator[](int psqBlock) const { return entries[psqBlock]; }
 
-    std::array<std::array<std::array<Entry, COLOR_NB>, 9 + 3>, PSQFeatureSet::NumBlocks> entries;
+    std::array<std::array<std::array<Entry, COLOR_NB>, PSQFeatureSet::NumBuckets * 2>,
+               PSQFeatureSet::NumBlocks>
+      entries;
 };
 
 

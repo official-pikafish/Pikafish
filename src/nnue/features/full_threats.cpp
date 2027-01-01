@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <utility>
 #include <vector>
 
 #include "../../attacks.h"
@@ -59,7 +58,7 @@ Bitboard attacks_from(Piece pc, Square from) {
     const PieceType pt = type_of(pc);
     return pt == PAWN ? Attacks::attacks_bb(PAWN, from, color_of(pc))
          : pt == CANNON
-           ? Attacks::sliding_attack<CANNON>(from, Attacks::unconstrained_attacks_bb(KING, from))
+           ? Attacks::attacks_bb(ROOK, from) ^ Attacks::unconstrained_attacks_bb(KING, from)
            : Attacks::attacks_bb(pt, from);
 }
 

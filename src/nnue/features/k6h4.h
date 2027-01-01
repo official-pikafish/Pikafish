@@ -48,25 +48,18 @@ class K6H4 {
     static constexpr IndexType PS_NB = 689;
 
     // Piece-square block: own rook presence * 2 + own knight or cannon presence.
-    static constexpr int NumBlocks = 4;
+    static constexpr int NumBlocks  = 4;
+    static constexpr int NumBuckets = 6;
 
-    struct Block {
-        u8   attackBucket;
-        bool mirror;
-
-        bool operator!=(const Block& other) const {
-            return attackBucket != other.attackBucket || mirror != other.mirror;
-        }
-    };
-
-    // Block of each perspective
-    using BlockState = std::array<Block, COLOR_NB>;
+    // Block and mirror state of each perspective: (block << 1) | mirror
+    using BlockState = std::array<u8, COLOR_NB>;
 
     static int        block(const Position& pos, Color perspective);
+    static int        block_state(const Position& pos, Color perspective);
     static BlockState block_state(const Position& pos);
 
     // Number of features per block (six king buckets).
-    static constexpr IndexType BlockDimensions = 6 * PS_NB;
+    static constexpr IndexType BlockDimensions = NumBuckets * PS_NB;
 
     static constexpr IndexType block_offset(int block) {
         return IndexType(block) * BlockDimensions;
@@ -213,9 +206,6 @@ class K6H4 {
     static constexpr IndexType MaxActiveDimensions = 32;
     using DiffType                                 = DirtyPiece;
 
-    // Returns whether the middle mirror is required.
-    static bool requires_mid_mirror(const Position& pos, Color c);
-
     // Get king bucket and mirror
     static std::pair<int, bool> make_king_bucket(Color perspective, const Position& pos);
 
@@ -235,7 +225,7 @@ class K6H4 {
     // Returns whether the change stored in this DirtyPiece means
     // that a full accumulator refresh is required.
     static bool
-    requires_refresh(const DiffType& diff, Color perspective, Block blockBefore, Block blockAfter);
+    requires_refresh(const DiffType& diff, Color perspective, int blockBefore, int blockAfter);
 };
 
 }  // namespace Stockfish::Eval::NNUE::Features
