@@ -40,17 +40,17 @@ std::array<SliderMagic, SQUARE_NB> init_slider_magics() {
     const Bitboard innerFileA = FileABB & ~(Rank0BB | Rank9BB);
     for (int r = 0; r < RANK_NB; ++r)
     {
-        const Square   s      = make_square(FILE_A, Rank(r));
-        const Bitboard pseudo = attacks_bb(ROOK, s);
-        const int      shift  = popcount(u64(pseudo));
+        const Square   s     = make_square(FILE_A, Rank(r));
+        const Bitboard p     = attacks_bb(ROOK, s);
+        const int      shift = popcount(u64(p));
+        auto           pack  = [&](Bitboard a) {
+            return u32((pext(u64(a >> 64), u64(p >> 64)) << shift) | pext(u64(a), u64(p)));
+        };
         for (int idx = 0; idx < 256; ++idx)
         {
-            const Bitboard occ =
-              (Bitboard(idx >> 7) << u8(SQ_A8)) | _pdep_u64(idx, u64(innerFileA));
-            const Bitboard rookAtt   = sliding_attack<ROOK>(s, occ) & FileABB;
-            const Bitboard cannonAtt = sliding_attack<CANNON>(s, occ) & FileABB;
-            FileAttacks[r][idx][0]   = u32(pext(rookAtt, pseudo, shift));
-            FileAttacks[r][idx][1]   = u32(pext(cannonAtt, pseudo, shift));
+            const Bitboard occ     = (Bitboard(idx >> 7) << u8(SQ_A8)) | pdep(idx, u64(innerFileA));
+            FileAttacks[r][idx][0] = pack(sliding_attack<ROOK>(s, occ) & FileABB);
+            FileAttacks[r][idx][1] = pack(sliding_attack<CANNON>(s, occ) & FileABB);
         }
     }
 
@@ -61,8 +61,8 @@ std::array<SliderMagic, SQUARE_NB> init_slider_magics() {
         for (int occ7 = 0; occ7 < 128; ++occ7)
         {
             const Bitboard occ      = Bitboard(occ7) << 1;
-            RankAttacks[f][occ7][0] = u8(_pext_u64(u64(sliding_attack<ROOK>(s, occ)), mask));
-            RankAttacks[f][occ7][1] = u8(_pext_u64(u64(sliding_attack<CANNON>(s, occ)), mask));
+            RankAttacks[f][occ7][0] = u8(pext(u64(sliding_attack<ROOK>(s, occ)), mask));
+            RankAttacks[f][occ7][1] = u8(pext(u64(sliding_attack<CANNON>(s, occ)), mask));
         }
     }
 
@@ -149,7 +149,7 @@ alignas(64) extern constexpr SquarePairBB BetweenBB = []() {
                       | s2;
 
             if (PseudoAttacks[KNIGHT][s1] & s2)
-                t[s1][s2] |= lame_leaper_leg<KNIGHT_TO>(s1, s2);
+                t[s1][s2] |= Around[s2].beside & Around[s1].diagonal;
         }
     return t;
 }();

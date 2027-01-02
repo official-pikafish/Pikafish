@@ -58,7 +58,7 @@
 // _WIN32                  Building on Windows (any)
 // _WIN64                  Building on Windows 64 bit
 
-// Enforce minimum GCC version
+    // Enforce minimum GCC version
     #if defined(__GNUC__) && !defined(__clang__) \
       && (__GNUC__ < 9 || (__GNUC__ == 9 && __GNUC_MINOR__ < 3))
         #error "Pikafish requires GCC 9.3 or later for correct compilation"
@@ -82,18 +82,8 @@
 
     #if defined(USE_PEXT)
         #include <immintrin.h>  // Header for _pext_u64() intrinsic
-        #if defined(_MSC_VER)
-            #define pext(b, m, s) \
-                ((_pext_u64(b._Word[1], m._Word[1]) << s) | _pext_u64(b._Word[0], m._Word[0]))
-            #define pdep(b, m) \
-                ((u128(_pdep_u64(b >> 16, m._Word[1])) << 64) | _pdep_u64(b, m._Word[0]))
-        #else
-            #define pext(b, m, s) ((_pext_u64(b >> 64, m >> 64) << s) | _pext_u64(b, m))
-            #define pdep(b, m) ((u128(_pdep_u64(b >> 16, m >> 64)) << 64) | _pdep_u64(b, m))
-        #endif
-    #else
-        #define pext(b, m, s) 0
-        #define pdep(b, m) 0
+        #define pext(b, m) _pext_u64(b, m)
+        #define pdep(b, m) _pdep_u64(b, m)
     #endif
 
 namespace Stockfish {
@@ -397,8 +387,6 @@ class Move {
 
     constexpr Move(Square from, Square to) :
         data((from << 7) + to) {}
-
-    static constexpr Move make(Square from, Square to) { return Move((from << 7) + to); }
 
     constexpr Square from_sq() const {
         assert(is_ok());

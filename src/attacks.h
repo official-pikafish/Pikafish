@@ -19,18 +19,14 @@
 #ifndef ATTACKS_H_INCLUDED
 #define ATTACKS_H_INCLUDED
 
-#include <array>
 #include <cassert>
+#include <array>
 #include <initializer_list>
 #include <utility>
 
-#ifdef USE_PEXT
-    #include <immintrin.h>
-#endif
-
-#include "bitboard.h"
 #include "misc.h"
 #include "types.h"
+#include "bitboard.h"
 
 namespace Stockfish::Attacks {
 
@@ -60,21 +56,23 @@ struct alignas(64) SliderMagic {
     template<PieceType Pt>
     sf_always_inline Bitboard attack_bb(Square s, Bitboard occupied) const {
         static_assert(Pt == ROOK || Pt == CANNON);
-        const u64 lo   = u64(occupied);
-        const u64 hi   = u64(occupied >> 64);
-        const u32 fidx = u32(pext(occupied, fileMask, fileShift));
+        const u64 lo = u64(occupied);
+        const u64 hi = u64(occupied >> 64);
+        const u32 fidx =
+          u32((pext(hi, u64(fileMask >> 64)) << fileShift) | pext(lo, u64(fileMask)));
         const u32 ridx = u32((((s >= SQ_A7) ? hi : lo) >> rankOccShift) & 0x7F);
         const u64 att  = (*fileAttacks)[fidx][Pt == CANNON]
                        | (u64((*rankAttacks)[ridx][Pt == CANNON]) << rankAttackShift);
-        return (Bitboard(_pdep_u64(att >> attackShift, u64(pseudoAttacks >> 64))) << 64)
-             | _pdep_u64(att, u64(pseudoAttacks));
+        return (Bitboard(pdep(att >> attackShift, u64(pseudoAttacks >> 64))) << 64)
+             | pdep(att, u64(pseudoAttacks));
     }
 
     sf_always_inline std::pair<Bitboard, Bitboard> attack_bb_both(Square   s,
                                                                   Bitboard occupied) const {
-        const u64   lo       = u64(occupied);
-        const u64   hi       = u64(occupied >> 64);
-        const u32   fidx     = u32(pext(occupied, fileMask, fileShift));
+        const u64 lo = u64(occupied);
+        const u64 hi = u64(occupied >> 64);
+        const u32 fidx =
+          u32((pext(hi, u64(fileMask >> 64)) << fileShift) | pext(lo, u64(fileMask)));
         const u32   ridx     = u32((((s >= SQ_A7) ? hi : lo) >> rankOccShift) & 0x7F);
         const auto& filePair = (*fileAttacks)[fidx];
         const auto& rankPair = (*rankAttacks)[ridx];
@@ -82,8 +80,8 @@ struct alignas(64) SliderMagic {
         const u64   attC     = filePair[1] | (u64(rankPair[1]) << rankAttackShift);
         const u64   pLo      = u64(pseudoAttacks);
         const u64   pHi      = u64(pseudoAttacks >> 64);
-        return {(Bitboard(_pdep_u64(attR >> attackShift, pHi)) << 64) | _pdep_u64(attR, pLo),
-                (Bitboard(_pdep_u64(attC >> attackShift, pHi)) << 64) | _pdep_u64(attC, pLo)};
+        return {(Bitboard(pdep(attR >> attackShift, pHi)) << 64) | pdep(attR, pLo),
+                (Bitboard(pdep(attC >> attackShift, pHi)) << 64) | pdep(attC, pLo)};
     }
 #else
     static constexpr int CannonOnFile = 2, CannonOnRank = 16;
@@ -196,66 +194,19 @@ constexpr Bitboard sliding_attack(Square sq, Bitboard occupied) {
     return attacks;
 }
 
-template<PieceType pt>
-constexpr Square lame_leaper_leg(Square s, Square to) {
-    const Direction step = ((int(rank_of(to)) - int(rank_of(s))) / 2) * NORTH
-                         + ((int(file_of(to)) - int(file_of(s))) / 2) * EAST;
-    return pt == KNIGHT_TO ? to - step : s + step;
-}
-
-template<PieceType pt>
-constexpr auto lame_leaper_dirs() {
-    if constexpr (pt == BISHOP)
-        return std::array<Direction, 4>{2 * NORTH_EAST, 2 * SOUTH_EAST, 2 * SOUTH_WEST,
-                                        2 * NORTH_WEST};
-    else
-        return std::array<Direction, 8>{2 * SOUTH + WEST, 2 * SOUTH + EAST, SOUTH + 2 * WEST,
-                                        SOUTH + 2 * EAST, NORTH + 2 * WEST, NORTH + 2 * EAST,
-                                        2 * NORTH + WEST, 2 * NORTH + EAST};
-}
-
-template<PieceType pt>
-constexpr Bitboard lame_leaper_attack(Square s, Bitboard occupied) {
-    Bitboard b = 0;
-    for (Direction d : lame_leaper_dirs<pt>())
-        if (Bitboard dest = safe_destination(s, d);
-            dest && !(occupied & lame_leaper_leg<pt>(s, s + d)))
-            b |= dest;
-    if constexpr (pt == BISHOP)
-        b &= HalfBB[rank_of(s) > RANK_4];
+constexpr Bitboard knight_attack(Square sq) {
+    Bitboard b = {};
+    for (int step : {-19, -17, -11, -7, 7, 11, 17, 19})
+        b |= safe_destination(sq, step);
     return b;
 }
 
-inline constexpr auto PseudoAttacks = []() constexpr {
-    std::array<std::array<Bitboard, SQUARE_NB>, PIECE_TYPE_NB + 3> t{};
-
-    for (Square s1 = SQ_A0; s1 <= SQ_I9; ++s1)
-    {
-        const Bitboard b    = square_bb(s1);
-        const Bitboard ns   = shift(b, NORTH) | shift(b, SOUTH);
-        const Bitboard side = shift(b, WEST) | shift(b, EAST);
-
-        t[NO_PIECE_TYPE][s1] = shift(b, NORTH) | (b & HalfBB[BLACK] ? side : Bitboard(0));
-        t[PAWN][s1]          = shift(b, SOUTH) | (b & HalfBB[WHITE] ? side : Bitboard(0));
-        t[PAWN_TO - 1][s1]   = shift(b, SOUTH) | (b & HalfBB[BLACK] ? side : Bitboard(0));
-        t[PAWN_TO][s1]       = shift(b, NORTH) | (b & HalfBB[WHITE] ? side : Bitboard(0));
-
-        t[ROOK][s1]   = rank_bb(s1) ^ file_bb(s1);
-        t[BISHOP][s1] = lame_leaper_attack<BISHOP>(s1, 0);
-        t[KNIGHT][s1] = lame_leaper_attack<KNIGHT>(s1, 0);
-
-        // Unconstrained 1-step attacks, and palace-restricted attacks for king and advisor
-        t[KING + 3][s1]    = ns | side;
-        t[ADVISOR + 1][s1] = shift(ns, WEST) | shift(ns, EAST);
-        if (Palace & s1)
-        {
-            t[KING][s1]    = t[KING + 3][s1] & Palace;
-            t[ADVISOR][s1] = t[ADVISOR + 1][s1] & Palace;
-        }
-    }
-
-    return t;
-}();
+constexpr Bitboard bishop_attack(Square sq) {
+    Bitboard b = {};
+    for (int step : {-20, -16, 16, 20})
+        b |= safe_destination(sq, step);
+    return b & HalfBB[rank_of(sq) > RANK_4];
+}
 
 // The bitboards of the squares around a square, all of them in two cache lines.
 struct alignas(128) SquaresAround {
@@ -286,14 +237,42 @@ struct alignas(128) SquaresAround {
 inline constexpr auto Around = []() constexpr {
     std::array<SquaresAround, SQUARE_NB> around{};
     for (Square s = SQ_A0; s <= SQ_I9; ++s)
-        around[s] = {PseudoAttacks[KING + 3][s],
-                     PseudoAttacks[ADVISOR + 1][s],
-                     PseudoAttacks[KNIGHT][s],
-                     PseudoAttacks[BISHOP][s],
-                     {PseudoAttacks[PAWN_TO - 1][s], PseudoAttacks[PAWN_TO][s]},
-                     PseudoAttacks[ADVISOR][s],
-                     PseudoAttacks[KING][s]};
+    {
+        const Bitboard b      = square_bb(s);
+        const Bitboard ns     = shift(b, NORTH) | shift(b, SOUTH);
+        const Bitboard side   = shift(b, WEST) | shift(b, EAST);
+        const Bitboard beside = ns | side;
+        const Bitboard diag   = shift(ns, WEST) | shift(ns, EAST);
+        const Bitboard pal    = Palace & s ? Palace : Bitboard(0);
+
+        around[s] = {beside,
+                     diag,
+                     knight_attack(s),
+                     bishop_attack(s),
+                     {shift(b, SOUTH) | (b & HalfBB[BLACK] ? side : Bitboard(0)),
+                      shift(b, NORTH) | (b & HalfBB[WHITE] ? side : Bitboard(0))},
+                     diag & pal,
+                     beside & pal};
+    }
     return around;
+}();
+
+inline constexpr auto PseudoAttacks = []() constexpr {
+    std::array<std::array<Bitboard, SQUARE_NB>, PIECE_TYPE_NB> attacks{};
+
+    for (Square s1 = SQ_A0; s1 <= SQ_I9; ++s1)
+    {
+        attacks[NO_PIECE_TYPE][s1] = pawn_attacks_bb(WHITE, square_bb(s1));
+        attacks[PAWN][s1]          = pawn_attacks_bb(BLACK, square_bb(s1));
+
+        attacks[ROOK][s1]    = rank_bb(s1) ^ file_bb(s1);
+        attacks[ADVISOR][s1] = Around[s1].advisor;
+        attacks[KNIGHT][s1]  = Around[s1].knight;
+        attacks[BISHOP][s1]  = Around[s1].bishop;
+        attacks[KING][s1]    = Around[s1].king;
+    }
+
+    return attacks;
 }();
 
 // Returns the pseudo attacks of the given piece type
@@ -309,8 +288,6 @@ sf_always_inline constexpr Bitboard attacks_bb(PieceType pt, Square s, Color c =
             return Around[s].knight;
         case BISHOP :
             return Around[s].bishop;
-        case PAWN_TO :
-            return Around[s].pawnsTo[c];
         case ADVISOR :
             return Around[s].advisor;
         case KING :
@@ -319,12 +296,9 @@ sf_always_inline constexpr Bitboard attacks_bb(PieceType pt, Square s, Color c =
             break;
         }
 #endif
-    if (pt != PAWN && pt != PAWN_TO)
-        return PseudoAttacks[pt][s];
-    else if (pt == PAWN)
-        return PseudoAttacks[c == WHITE ? NO_PIECE_TYPE : PAWN][s];
-    else  // if (pt == PAWN_TO)
-        return PseudoAttacks[c == WHITE ? PAWN_TO - 1 : PAWN_TO][s];
+    return pt == PAWN_TO ? Around[s].pawnsTo[c]
+         : pt == PAWN    ? PseudoAttacks[c == WHITE ? NO_PIECE_TYPE : PAWN][s]
+                         : PseudoAttacks[pt][s];
 }
 
 // Returns the attacks by the given piece
@@ -354,7 +328,7 @@ sf_always_inline Bitboard attacks_bb(PieceType pt, Square s, Bitboard occupied) 
 sf_always_inline constexpr Bitboard unconstrained_attacks_bb(PieceType pt, Square s) {
 
     assert((pt == KING || pt == ADVISOR) && is_ok(s));
-    return PseudoAttacks[pt == KING ? KING + 3 : ADVISOR + 1][s];
+    return pt == KING ? Around[s].beside : Around[s].diagonal;
 }
 
 constexpr Bitboard leaper_pass_bb(Square s1, Square s2) {
