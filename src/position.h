@@ -155,7 +155,6 @@ class Position {
     int   game_ply() const;
     bool  rule_judge(Value& result, int ply = 0);
     int   rule60_count() const;
-    u16   chased(Color c);
     Value major_material(Color c) const;
     Value major_material() const;
     int   rep_window() const;
@@ -174,8 +173,7 @@ class Position {
     void set_state() const;
     void clear_extra_bitboards() const;
     void compute_check_info() const;
-    template<Color c>
-    void update_blockers() const;
+    void update_blockers(Color c) const;
     void compute_threats() const;
     bool gives_special_check(Move m) const;
     bool same_placement(int plies) const;
@@ -188,10 +186,8 @@ class Position {
     void move_piece(Square from, Square to, DirtyThreats* const dts = nullptr);
     void capture_piece(Square from, Square to, DirtyThreats* const dts);
 
-    Piece do_move(Move m, int& id);
-    void  undo_move(Move m, Piece captured, int id = 0);
+    u16   chased(Color c, const u8* idBoard) const;
     Value detect_chases(int d, int ply = 0);
-    bool  chase_legal(Move m) const;
     template<bool AfterMove = false>
     Key adjust_key60(Key k) const;
 
@@ -200,14 +196,10 @@ class Position {
     std::array<Bitboard, PIECE_TYPE_NB> byTypeBB;
     std::array<Bitboard, COLOR_NB>      byColorBB;
 
-    int   pieceCount[PIECE_NB];
-    u64   midEncoding[COLOR_NB];
-    int   gamePly;
-    Color sideToMove;
-
-    // Board for chasing detection
-    int idBoard[SQUARE_NB];
-
+    int        pieceCount[PIECE_NB];
+    u64        midEncoding[COLOR_NB];
+    int        gamePly;
+    Color      sideToMove;
     Dirties    scratchDirties;
     u16        stateIdx;
     StateInfo* st;
@@ -272,11 +264,6 @@ sf_always_inline Bitboard Position::xattacks_by(PieceType pt, Color c, Bitboard 
 
     if (pt == PAWN)
         return Attacks::pawn_attacks_bb(c, pieces(c, PAWN));
-    else if (pt == KING)
-    {
-        Square s = king_square(c);
-        return Attacks::attacks_bb(KING, s) | (Attacks::attacks_bb(ROOK, s, occupied) & file_bb(s));
-    }
     else
     {
         Bitboard threats   = 0;

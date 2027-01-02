@@ -31,17 +31,14 @@
 #include <string_view>
 #include <utility>
 
-#include "attacks.h"
 #include "bitboard.h"
 #include "history.h"
 #include "misc.h"
 #include "movegen.h"
-#include "nnue/nnue_common.h"
 #include "uci.h"
 #include "zobrist.h"
 
 #ifdef USE_AVX2
-    #include <immintrin.h>
     #include "geometry.h"
 #endif
 
@@ -202,29 +199,25 @@ std::optional<PositionSetError> Position::set(const string& fenStr) {
     if (count<KING>(WHITE) != 1 || count<KING>(BLACK) != 1)
         return PositionSetError("Unsupported position. Incorrect number of kings.");
 
-    const std::string PieceTypeToStr[PIECE_TYPE_NB] = {"",     "rook",   "advisor", "cannon",
-                                                       "pawn", "knight", "bishop",  "king"};
-    constexpr int     MaxPieces[PIECE_TYPE_NB - 1]  = {0, 2, 2, 2, 5, 2, 2};
+    static constexpr const char* PieceTypeToStr[PIECE_TYPE_NB] = {
+      "", "rook", "advisor", "cannon", "pawn", "knight", "bishop", "king"};
+    static constexpr int MaxPieces[PIECE_TYPE_NB - 1] = {0, 2, 2, 2, 5, 2, 2};
     for (Color c : {WHITE, BLACK})
     {
         for (PieceType pt = ROOK; pt < KING; ++pt)
-            if (popcount(pieces(c, pt)) > MaxPieces[pt])
+            if (pieceCount[make_piece(c, pt)] > MaxPieces[pt])
                 return PositionSetError(std::string("Unsupported position. ")
                                         + (c == WHITE ? "WHITE " : "BLACK ") + "has more than "
                                         + std::to_string(MaxPieces[pt]) + " " + PieceTypeToStr[pt]
                                         + "s.");
 
-        for (PieceType pt : {ADVISOR, PAWN, BISHOP, KING})
-        {
-            Bitboard valid = Eval::NNUE::Features::K6H4::ValidBB[make_piece(c, pt)];
-            // NNUE mirroring feature does not allow white king on the right flank, we allow here.
-            if (c == WHITE && pt == KING)
-                valid = HalfBB[WHITE] & Palace;
+        for (const auto& [pt, valid] :
+             {std::pair{ADVISOR, AdvisorBB[c]}, std::pair{PAWN, PawnBB[c]},
+              std::pair{BISHOP, BishopBB[c]}, std::pair{KING, HalfBB[c] & Palace}})
             if (pieces(c, pt) & ~valid)
                 return PositionSetError(std::string("Unsupported position. ")
                                         + (c == WHITE ? "WHITE " : "BLACK ") + PieceTypeToStr[pt]
                                         + "(s) on invalid positions.");
-        }
     }
 
     // 2. Active color
@@ -271,8 +264,8 @@ std::optional<PositionSetError> Position::set(const string& fenStr) {
 // by ensure_check_info().
 void Position::compute_check_info() const {
 
-    update_blockers<WHITE>();
-    update_blockers<BLACK>();
+    update_blockers(WHITE);
+    update_blockers(BLACK);
 
     Square ksq = king_square(~sideToMove);
 
@@ -308,7 +301,8 @@ void Position::compute_threats() const {
     const Bitboard knights  = xattacks_by(KNIGHT, them, occ);
     const Bitboard cannons  = xattacks_by(CANNON, them, occ);
     const Bitboard rooks    = xattacks_by(ROOK, them, occ);
-    const Bitboard king     = xattacks_by(KING, them, occ);
+    const Square   ksq      = king_square(them);
+    const Bitboard king     = attacks_bb(KING, ksq) | (attacks_bb(ROOK, ksq, occ) & file_bb(ksq));
 
     st->threats[PAWN]       = pawns;
     st->threats[BISHOP]     = bishops;
@@ -332,33 +326,33 @@ void Position::set_state() const {
     st->pawnKey                                   = 0ULL;
     st->majorMaterial[WHITE] = st->majorMaterial[BLACK] = VALUE_ZERO;
     st->checkersBB = checkers_to(~sideToMove, king_square(sideToMove));
-    st->move       = Move::none();
-    st->repetition = 0;
 
     clear_extra_bitboards();
 
     for (Bitboard b = pieces(); b;)
     {
-        Square    s  = pop_lsb(b);
-        Piece     pc = piece_on(s);
-        PieceType pt = type_of(pc);
+        Square s  = pop_lsb(b);
+        Piece  pc = piece_on(s);
         st->key ^= Zobrist::psq[pc][s];
 
-        if (pt == PAWN)
+        if (type_of(pc) == PAWN)
             st->pawnKey ^= Zobrist::psq[pc][s];
 
         else
         {
             st->nonPawnKey[color_of(pc)] ^= Zobrist::psq[pc][s];
 
-            if (pt != KING && (pt & 1))
+            if (type_of(pc) != KING && (type_of(pc) & 1))
             {
                 st->majorMaterial[color_of(pc)] += PieceValue[pc];
-                if (pt != ROOK)
+
+                if (type_of(pc) != ROOK)
                     st->minorPieceKey ^= Zobrist::psq[pc][s];
             }
         }
     }
+
+    st->move = Move::none();
 }
 
 
@@ -400,8 +394,7 @@ string Position::fen() const {
 // Calculates st->blockersForKing[c] and st->pinners[~c],
 // which store respectively the pieces preventing king of color c from being in check
 // and the slider pieces of color ~c pinning pieces of color c to the king.
-template<Color c>
-void Position::update_blockers() const {
+void Position::update_blockers(Color c) const {
 
     const Square   ksq       = king_square(c);
     const Bitboard rookLines = attacks_bb(ROOK, ksq);
@@ -413,13 +406,13 @@ void Position::update_blockers() const {
     Bitboard pinners  = 0;
 
     // Non-cannon snipers (rooks, enemy king, knights)
-    Bitboard nonCannonSnipers =
+    Bitboard snipers =
       ((rookLines & pieces(ROOK, KING)) | (attacks_bb(KNIGHT, ksq) & pieces(KNIGHT))) & themBB;
-    const Bitboard occupancy = allPieces ^ nonCannonSnipers;
+    const Bitboard occupancy = allPieces ^ snipers;
 
-    while (nonCannonSnipers)
+    while (snipers)
     {
-        const Square   sniperSq = pop_lsb(nonCannonSnipers);
+        const Square   sniperSq = pop_lsb(snipers);
         const Bitboard b        = between_bb(ksq, sniperSq) & occupancy;
 
         if (b && !more_than_one(b))
@@ -886,15 +879,15 @@ sf_always_inline void write_discoveries(Square          s,
                                         DirtyThreats*   dts) {
     using namespace Geometry;
 
-    const u64 is_rook   = test_pbit(pbit, PBIT_ROOK);
-    const u64 is_bishop = test_pbit(pbit, PBIT_BISHOP);
-    const u64 is_knight = test_pbit(pbit, PBIT_KNIGHT);
+    const u64 is_rook   = test_bit<PBIT_ROOK>(pbit);
+    const u64 is_bishop = test_bit<PBIT_BISHOP>(pbit);
+    const u64 is_knight = test_bit<PBIT_KNIGHT>(pbit);
 
     const u64 opp_first  = ray_flip(first_disc);
     const u64 opp_second = ray_flip(second_disc);
 
-    const u64 opp_first_fill  = ray_fill16(opp_first);
-    const u64 opp_second_fill = ray_fill16(opp_second);
+    const u64 opp_first_fill  = ray_fill(opp_first);
+    const u64 opp_second_fill = ray_fill(opp_second);
 
     const u64 rook_s    = first_disc & is_rook;
     const u64 cannon1_s = first_disc & is_cannon;
@@ -911,20 +904,19 @@ sf_always_inline void write_discoveries(Square          s,
     const u64 bishop_disc = (s < SQ_A4 || s > SQ_I5) ? (diag1_occ & is_bishop & opp_diag1) : 0;
     if (const u64 fused_sliders =
           (rook_s & opp_first_fill) | (cannon1_s & opp_second_fill) | bishop_disc)
-        write_pair_dirties<!PutPiece>(s, squares, pieces, fused_sliders,
-                                      (opp_first & ray_fill16(rook_s))
-                                        | (opp_second & ray_fill16(cannon1_s)) | bishop_disc,
-                                      dts);
+        write_pair_dirties<!PutPiece>(
+          s, squares, pieces, fused_sliders,
+          (opp_first & ray_fill(rook_s)) | (opp_second & ray_fill(cannon1_s)) | bishop_disc, dts);
 
     // Cannon at first jumping over `s` -> opposite first
     if (const u64 c1_sliders = cannon1_s & opp_first_fill)
         write_pair_dirties<PutPiece>(s, squares, pieces, c1_sliders,
-                                     opp_first & ray_fill16(cannon1_s), dts);
+                                     opp_first & ray_fill(cannon1_s), dts);
 
     // Cannon at second jumping over first -> opposite first
     if (const u64 c2_sliders = cannon2_s & opp_first_fill)
         write_pair_dirties<!PutPiece>(s, squares, pieces, c2_sliders,
-                                      opp_first & ray_fill16(c2_sliders), dts);
+                                      opp_first & ray_fill(c2_sliders), dts);
 
     // Knight at orth1 (lane d bit 0) jumping over `s` to diag1 in lanes (d + 1) % 4 and (d + 2) % 4
     const u64 knight_s = ORTH1_MASK & is_knight;
@@ -949,7 +941,7 @@ sf_always_inline void update_focus_threats(Piece                   pc,
     const u64      first       = find_first(occ_orth);
     const u64      second      = find_first(occ_orth ^ first);
     const u64      diag1_empty = (~occupied) & DIAG1_MASK;
-    const u64      is_cannon   = test_pbit(pbit, PBIT_CANNON);
+    const u64      is_cannon   = test_bit<PBIT_CANNON>(pbit);
 
     const u64 outgoing = outgoing_threats(pc, s, pieces, occupied, first, second, diag1_empty);
     const u64 incoming =
@@ -1040,7 +1032,7 @@ void update_piece_threats_on_capture(std::array<Piece, 128>& board,
     const u64      first       = find_first(occ_orth);
     const u64      second      = find_first(occ_orth ^ first);
     const u64      diag1_empty = (~occupied) & DIAG1_MASK;
-    const u64      is_cannon   = test_pbit(pbit, PBIT_CANNON);
+    const u64      is_cannon   = test_bit<PBIT_CANNON>(pbit);
 
     const u64 raw_incoming = incoming_threats_raw(to, pbit, first, second, diag1_empty, is_cannon);
     const u64 old_outgoing =
@@ -1295,25 +1287,27 @@ bool Position::see_ge(Move m, int threshold) const {
     const RayBytes pieces_v = permute_board_without(from, squares, load_board(board));
     u64            occupied = non_zero(pieces_v);
     const RayBytes pbit     = convert_pieces_to_pbit(pieces_v);
-    const u64      isBlack  = is_black_mask(pieces_v);
-
-    const u64 occ_orth    = occupied & ORTH_MASK;
-    const u64 first       = find_first(occ_orth);
-    const u64 second      = find_first(occ_orth ^ first);
-    const u64 diag1_empty = (~occupied) & DIAG1_MASK;
+    const u64      isBlack  = test_bit<8>(pieces_v);
 
     const u64 staticIn = test_bytes(pbit, load_bytes(IncomingThreatsMask[to].data()));
-    const u64 isCannon = test_pbit(pbit, PBIT_CANNON);
-    const u64 isKing   = test_pbit(pbit, PBIT_KING) & ORTH_MASK;
+    const u64 isCannon = test_bit<PBIT_CANNON>(pbit);
+    const u64 isKing   = test_bit<PBIT_KING>(pbit) & ORTH_MASK;
 
     // Flying general: if a king attacks `to` directly, include orthogonal king X-rays.
     const u64 allNonCannon = (staticIn & isKing) ? (staticIn | isKing) : staticIn;
 
+    const auto attackers_of = [&](Color c) {
+        const u64 oo = occupied & ORTH_MASK;
+        const u64 f1 = find_first(oo);
+        const u64 f2 = find_first(oo ^ f1);
+        const u64 d1 = (~occupied) & DIAG1_MASK;
+        return ((allNonCannon & non_cannon_reachable(f1, d1)) | (f2 & isCannon)) & occupied
+             & (c == BLACK ? isBlack : ~isBlack);
+    };
+
     // Fast exit when the opponent has no attackers to `to`.
-    Color stm = ~sideToMove;
-    u64   stmAttackers =
-      ((allNonCannon & non_cannon_reachable(first, diag1_empty)) | (second & isCannon))
-      & (stm == BLACK ? isBlack : ~isBlack);
+    Color stm          = ~sideToMove;
+    u64   stmAttackers = attackers_of(stm);
     if (!stmAttackers)
         return true;
 
@@ -1323,7 +1317,7 @@ bool Position::see_ge(Move m, int threshold) const {
         && (piece_on(to) || !aligned(from, to, king_square(stm))) && !(stmAttackers &= isKing))
         return true;
 
-    const u64 isRook   = test_pbit(pbit, PBIT_ROOK);
+    const u64 isRook   = test_bit<PBIT_ROOK>(pbit);
     const u64 pawnMask = ORTH1_MASK & ~(isRook | isKing);
 
     #ifdef USE_AVX512ICL
@@ -1412,14 +1406,8 @@ bool Position::see_ge(Move m, int threshold) const {
     #endif
         occupied ^= pop_min_sq_bit(leastValuable, to);
 
-        const u64 oo = occupied & ORTH_MASK;
-        const u64 f1 = find_first(oo);
-        const u64 f2 = find_first(oo ^ f1);
-        const u64 d1 = (~occupied) & DIAG1_MASK;
-
         stm          = ~stm;
-        stmAttackers = ((allNonCannon & non_cannon_reachable(f1, d1)) | (f2 & isCannon)) & occupied
-                     & (stm == BLACK ? isBlack : ~isBlack);
+        stmAttackers = attackers_of(stm);
 
         // If we "capture" with the king but the opponent still has attackers, reverse the result.
         if (isKingCap)
@@ -1549,183 +1537,6 @@ bool Position::see_ge(Move m, int threshold) const {
 }
 
 
-// A lighter version of do_move(), used in chasing detection
-Piece Position::do_move(Move m, int& id) {
-
-    assert(capture(m));
-
-    Square from     = m.from_sq();
-    Square to       = m.to_sq();
-    Piece  captured = piece_on(to);
-
-    // Update id board
-    id            = idBoard[to];
-    idBoard[to]   = idBoard[from];
-    idBoard[from] = 0;
-
-    // Update board and piece lists
-    remove_piece(to);
-    move_piece(from, to);
-
-    sideToMove = ~sideToMove;
-
-    return captured;
-}
-
-
-// A lighter version of undo_move(), used in chasing detection
-void Position::undo_move(Move m, Piece captured, int id) {
-
-    sideToMove = ~sideToMove;
-
-    Square from = m.from_sq();
-    Square to   = m.to_sq();
-
-    // Put back id board
-    idBoard[from] = idBoard[to];
-    idBoard[to]   = id;
-
-    move_piece(to, from);  // Put the piece back at the source square
-
-    if (captured)
-        put_piece(captured, to);  // Restore the captured piece
-}
-
-
-// Tests whether a move is legal for chase detection.
-bool Position::chase_legal(Move m) const {
-
-    assert(m.is_ok());
-
-    Color    us       = sideToMove;
-    Square   from     = m.from_sq();
-    Square   to       = m.to_sq();
-    Bitboard occupied = (pieces() ^ from) | to;
-
-    assert(color_of(moved_piece(m)) == us);
-    assert(piece_on(king_square(us)) == make_piece(us, KING));
-
-    // If the moving piece is a king, check whether the destination
-    // square is not under new attack after the move.
-    if (type_of(piece_on(from)) == KING)
-        return !(checkers_to(~us, to, occupied));
-
-    // A non-king move is chase legal if the king is not under new attack after the move.
-    return !(checkers_to(~us, king_square(us), occupied) & ~square_bb(to));
-}
-
-
-// Calculates the chase information for a given color.
-u16 Position::chased(Color c) {
-
-    u16 chase = 0;
-
-    ensure_check_info();
-    std::swap(c, sideToMove);
-
-    // King and pawn can legally perpetual chase
-    Bitboard attackers = pieces(sideToMove) ^ pieces(sideToMove, KING, PAWN);
-    while (attackers)
-    {
-        Square    from         = pop_lsb(attackers);
-        PieceType attackerType = type_of(piece_on(from));
-        Bitboard  attacks      = attacks_bb(attackerType, from, pieces());
-
-        // Restrict to pinners if pinned, otherwise exclude attacks on unpromoted pawns and checks
-        if (blockers_for_king(sideToMove) & from)
-            attacks &= pinners(~sideToMove) & ~pieces(KING);
-        else
-            attacks &= (pieces(~sideToMove) ^ pieces(~sideToMove, KING, PAWN))
-                     | (pieces(~sideToMove, PAWN) & HalfBB[sideToMove]);
-
-        while (attacks)
-        {
-            Square to = pop_lsb(attacks);
-            Move   m  = Move(from, to);
-
-            if (chase_legal(m))
-            {
-                const PieceType targetType = type_of(piece_on(to));
-                // Attacks against stronger pieces
-                if (((attackerType == KNIGHT || attackerType == CANNON) && targetType == ROOK)
-                    || ((attackerType == ADVISOR || attackerType == BISHOP) && (targetType & 1)))
-                    chase |= (1 << idBoard[to]);
-                // Attacks against potentially unprotected pieces
-                else
-                {
-                    int      id;
-                    bool     trueChase  = true;
-                    Piece    captured   = do_move(m, id);
-                    Bitboard recaptures = attackers_to(to) & pieces(sideToMove);
-                    while (recaptures)
-                    {
-                        Square s = pop_lsb(recaptures);
-                        if (chase_legal(Move(s, to)))
-                        {
-                            trueChase = false;
-                            break;
-                        }
-                    }
-                    undo_move(m, captured, id);
-
-                    if (trueChase)
-                    {
-                        // Exclude mutual/symmetric attacks except pins
-                        if (attackerType == targetType)
-                        {
-                            sideToMove = ~sideToMove;
-                            if ((attackerType == KNIGHT && ((between_bb(from, to) ^ to) & pieces()))
-                                || !chase_legal(Move(to, from)))
-                                chase |= (1 << idBoard[to]);
-                            sideToMove = ~sideToMove;
-                        }
-                        else
-                            chase |= (1 << idBoard[to]);
-                    }
-                }
-            }
-        }
-    }
-
-    std::swap(c, sideToMove);
-
-    return chase;
-}
-
-
-// Detects chases from state st - d to state st
-Value Position::detect_chases(int d, int ply) {
-
-    // Grant each piece on board a unique id for each side
-    int whiteId = 0;
-    int blackId = 0;
-    for (Square s = SQ_A0; s <= SQ_I9; ++s)
-        if (board[s] != NO_PIECE)
-            idBoard[s] = color_of(board[s]) == WHITE ? whiteId++ : blackId++;
-
-    Color us = sideToMove, them = ~us;
-
-    // Rollback until we reached st - d
-    u16 chase[COLOR_NB] = {0xFFFF, 0xFFFF};
-    for (int i = 0; i < d; ++i)
-    {
-        if (st->checkersBB)
-            return VALUE_DRAW;
-        if (!chase[WHITE] && !chase[BLACK])
-            break;
-
-        const u16 after = chase[~sideToMove] ? chased(~sideToMove) : 0;
-        undo_move(st->move, st->capturedPiece);
-        st = &stateInfos[(stateIdx - i - 1) & (MAX_HIST - 1)];
-        // Take the exact diff to detect the chase
-        chase[sideToMove] = after ? (chase[sideToMove] & after & ~chased(sideToMove)) : 0;
-    }
-
-    return bool(chase[us]) ^ bool(chase[them]) ? chase[us] ? mated_in(ply) : mate_in(ply)
-                                               : VALUE_DRAW;
-}
-
-
 // Whether the pieces stand as they did some plies ago. Asked to be sure when the keys say so,
 // which is rare. All moves since then are reversible, so they are taken back on a copy of the
 // board.
@@ -1746,6 +1557,115 @@ sf_never_inline bool Position::same_placement(int plies) const {
     }
 
     return past == board;
+}
+
+
+// Calculates the chase information for a given color.
+u16 Position::chased(Color c, const u8* idBoard) const {
+
+    u16 chase = 0;
+
+    ensure_check_info();
+
+    const auto can_capture = [&](Color us, Square from, Square to) {
+        return !(checkers_to(~us, king_square(us), pieces() ^ from) & ~square_bb(to));
+    };
+
+    // King and pawn can legally perpetual chase
+    Bitboard attackers = pieces(c) ^ pieces(c, KING, PAWN);
+    while (attackers)
+    {
+        Square    from         = pop_lsb(attackers);
+        PieceType attackerType = type_of(piece_on(from));
+        Bitboard  attacks      = attacks_bb(attackerType, from, pieces());
+
+        // Restrict to pinners if pinned, otherwise exclude attacks on unpromoted pawns and checks
+        if (blockers_for_king(c) & from)
+            attacks &= pinners(~c) & ~pieces(KING);
+        else
+            attacks &= (pieces(~c) ^ pieces(~c, KING, PAWN)) | (pieces(~c, PAWN) & HalfBB[c]);
+
+        while (attacks)
+        {
+            Square to = pop_lsb(attacks);
+
+            if (!can_capture(c, from, to))
+                continue;
+
+            const PieceType targetType = type_of(piece_on(to));
+            // Attacks against stronger pieces
+            if (((attackerType == KNIGHT || attackerType == CANNON) && targetType == ROOK)
+                || ((attackerType == ADVISOR || attackerType == BISHOP) && (targetType & 1)))
+            {
+                chase |= u16(1u << idBoard[to]);
+                continue;
+            }
+
+            // Attacks against potentially unprotected pieces
+            const Bitboard occAfter   = pieces() ^ from;
+            Bitboard       recaptures = attackers_to(to, occAfter) & pieces(~c);
+            bool           trueChase  = true;
+            while (recaptures)
+            {
+                const Square s   = pop_lsb(recaptures);
+                const Square ksq = type_of(piece_on(s)) == KING ? to : king_square(~c);
+                if (!(checkers_to(c, ksq, occAfter ^ s) & ~(from | to)))
+                {
+                    trueChase = false;
+                    break;
+                }
+            }
+
+            // Exclude mutual/symmetric attacks except pins (and blocked knight leg)
+            if (trueChase
+                && (attackerType != targetType
+                    || (attackerType == KNIGHT && ((between_bb(from, to) ^ to) & pieces()))
+                    || !can_capture(~c, to, from)))
+                chase |= u16(1u << idBoard[to]);
+        }
+    }
+
+    return chase;
+}
+
+
+// Detects chases from state st - d to state st
+Value Position::detect_chases(int d, int ply) {
+
+    // Grant each piece on board a unique id for each side
+    u8 idBoard[SQUARE_NB] = {};
+    u8 whiteId            = 0;
+    u8 blackId            = 0;
+    for (Square s = SQ_A0; s <= SQ_I9; ++s)
+        if (board[s] != NO_PIECE)
+            idBoard[s] = color_of(board[s]) == WHITE ? whiteId++ : blackId++;
+
+    Color us = sideToMove, them = ~us;
+
+    // Rollback until we reached st - d
+    u16 chase[COLOR_NB] = {0xFFFF, 0xFFFF};
+    for (int i = 0; i < d; ++i)
+    {
+        if (st->checkersBB)
+            return VALUE_DRAW;
+        if (!chase[WHITE] && !chase[BLACK])
+            break;
+
+        const u16 after = chase[~sideToMove] ? chased(~sideToMove, idBoard) : 0;
+        assert(!st->capturedPiece);
+        const Square from = st->move.from_sq();
+        const Square to   = st->move.to_sq();
+        idBoard[from]     = idBoard[to];
+        idBoard[to]       = 0;
+        move_piece(to, from);
+        sideToMove = ~sideToMove;
+        st         = &stateInfos[(stateIdx - i - 1) & (MAX_HIST - 1)];
+        // Take the exact diff to detect the chase
+        chase[sideToMove] = after ? (chase[sideToMove] & after & ~chased(sideToMove, idBoard)) : 0;
+    }
+
+    return bool(chase[us]) ^ bool(chase[them]) ? chase[us] ? mated_in(ply) : mate_in(ply)
+                                               : VALUE_DRAW;
 }
 
 
@@ -1775,13 +1695,13 @@ bool Position::rule_judge(Value& result, int ply) {
                 if (!checkThem && !checkUs)
                 {
                     // Save the board which is going to be rolled back, so we don't need to do those moves again
-                    std::byte saved[offsetof(Position, idBoard)];
-                    std::memcpy(saved, (const void*) this, sizeof(saved));
+                    std::byte saved[offsetof(Position, scratchDirties)];
+                    std::memcpy(saved, static_cast<const void*>(this), sizeof(saved));
 
                     // Chasing detection
                     result = detect_chases(i, ply);
 
-                    std::memcpy((void*) this, saved, sizeof(saved));
+                    std::memcpy(static_cast<void*>(this), saved, sizeof(saved));
                     st = &stateInfos[stateIdx];
                 }
                 else

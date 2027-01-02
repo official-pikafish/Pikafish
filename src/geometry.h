@@ -67,22 +67,16 @@ alignas(64) inline constexpr auto Permutations = []() constexpr {
     // clang-format on
 
     std::array<std::array<Square, 64>, SQUARE_NB> permutations{};
-    for (Square s = SQ_A0; s <= SQ_I9; ++s)
+    for (Square focus = SQ_A0; focus <= SQ_I9; ++focus)
     {
         for (int i = 0; i < 64; ++i)
         {
-            const int dr = std::get<0>(offsets[i]);
-            const int df = std::get<1>(offsets[i]);
-            if (dr == 0 && df == 0)
-            {
-                permutations[s][i] = SQ_NONE;
-                continue;
-            }
-            const int r        = static_cast<int>(rank_of(s)) + dr;
-            const int f        = static_cast<int>(file_of(s)) + df;
-            permutations[s][i] = (r < 0 || r >= RANK_NB || f < 0 || f >= FILE_NB)
-                                 ? SQ_NONE
-                                 : make_square(static_cast<File>(f), static_cast<Rank>(r));
+            const auto rank = static_cast<Rank>(rank_of(focus) + std::get<0>(offsets[i]));
+            const auto file = static_cast<File>(file_of(focus) + std::get<1>(offsets[i]));
+            permutations[focus][i] =
+              (offsets[i] == std::tuple<i8, i8>{0, 0} || rank >= RANK_NB || file >= FILE_NB)
+                ? SQ_NONE
+                : make_square(file, rank);
         }
     }
     return permutations;
@@ -104,8 +98,6 @@ constexpr PieceBit operator|(PieceBit a, PieceBit b) {
     return static_cast<PieceBit>(static_cast<u8>(a) | static_cast<u8>(b));
 }
 
-constexpr PieceBit& operator|=(PieceBit& a, PieceBit b) { return a = a | b; }
-
 alignas(16) inline constexpr auto PieceToPieceBit = []() constexpr {
     std::array<PieceBit, 16> lut{};
     lut[W_ROOK] = lut[B_ROOK] = PBIT_ROOK;
@@ -123,47 +115,33 @@ alignas(16) inline constexpr auto PieceToPieceBit = []() constexpr {
 alignas(64) inline constexpr auto IncomingThreatsMask = []() constexpr {
     std::array<std::array<PieceBit, 64>, SQUARE_NB> masks{};
     for (Square s = SQ_A0; s <= SQ_I9; ++s)
-    {
         for (int i = 0; i < 64; ++i)
         {
             const Square sq = Permutations[s][i];
             if (sq == SQ_NONE)
                 continue;
 
-            const int lane = i / 16;
-            const int pos  = i % 16;
-            PieceBit  m    = PBIT_NONE;
+            const int  lane       = i / 16;
+            const int  pos        = i % 16;
+            const bool bothPalace = (Palace & s) && (Palace & sq);
 
             if (pos == 0)
             {
-                m |= PBIT_ROOK;
-                if ((Palace & s) && (Palace & sq))
-                    m |= PBIT_KING;
-                if (lane == 2)  // s + SOUTH: white pawn attacks north
-                    m |= PBIT_WHITE_PAWN;
-                else if (lane == 0)  // s + NORTH: black pawn attacks south
-                    m |= PBIT_BLACK_PAWN;
-                else  // s + EAST / WEST: crossed-river pawn attacks sideways
-                    m |= (rank_of(s) >= RANK_5 ? PBIT_WHITE_PAWN : PBIT_BLACK_PAWN);
+                const PieceBit pawn = lane == 2            ? PBIT_WHITE_PAWN
+                                    : lane == 0            ? PBIT_BLACK_PAWN
+                                    : rank_of(s) >= RANK_5 ? PBIT_WHITE_PAWN
+                                                           : PBIT_BLACK_PAWN;
+                masks[s][i]         = PBIT_ROOK | pawn | (bothPalace ? PBIT_KING : PBIT_NONE);
             }
             else if (pos <= 8)
-                m |= PBIT_ROOK;
-            else if (pos == 9)
-            {
-                if ((Palace & s) && (Palace & sq))
-                    m |= PBIT_ADVISOR;
-            }
-            else if (pos == 10)
-            {
-                if ((rank_of(s) <= RANK_4) == (rank_of(sq) <= RANK_4))
-                    m |= PBIT_BISHOP;
-            }
+                masks[s][i] = PBIT_ROOK;
+            else if (pos == 9 && bothPalace)
+                masks[s][i] = PBIT_ADVISOR;
+            else if (pos == 10 && (rank_of(s) <= RANK_4) == (rank_of(sq) <= RANK_4))
+                masks[s][i] = PBIT_BISHOP;
             else if (pos == 11 || pos == 12)
-                m |= PBIT_KNIGHT;
-
-            masks[s][i] = m;
+                masks[s][i] = PBIT_KNIGHT;
         }
-    }
     return masks;
 }();
 
@@ -212,7 +190,7 @@ inline u64 ray_flip(u64 br) { return (br << 32) | (br >> 32); }
 
 // Fills bits 0..14 of each 16-bit lane if any bit in bits 0..14 of that lane is set.
 // Bit 15 of every lane must be 0.
-inline u64 ray_fill16(u64 br) {
+inline u64 ray_fill(u64 br) {
     br = (br + 0x7FFF'7FFF'7FFF'7FFFULL) & 0x8000'8000'8000'8000ULL;
     return br - (br >> 15);
 }
@@ -248,13 +226,9 @@ inline RayBytes permute_board(RayBytes squares, const BoardBytes& board) {
     return _mm512_permutex2var_epi8(board.lo, squares, board.hi);
 }
 
-// All slots except the one holding `s`
-inline u64 slots_without(Square s, RayBytes squares) {
-    return ~_mm512_cmpeq_epi8_mask(squares, _mm512_set1_epi8(static_cast<char>(s)));
-}
-
 inline RayBytes permute_board_without(Square s, RayBytes squares, const BoardBytes& board) {
-    return _mm512_maskz_permutex2var_epi8(slots_without(s, squares), board.lo, squares, board.hi);
+    const u64 keep = _mm512_cmpneq_epi8_mask(squares, _mm512_set1_epi8(static_cast<char>(s)));
+    return _mm512_maskz_permutex2var_epi8(keep, board.lo, squares, board.hi);
 }
 
 inline RayBytes lookup(const void* table, RayBytes v) {
@@ -266,12 +240,18 @@ inline u64 sign_mask(RayBytes v) { return _mm512_movepi8_mask(v); }
 inline u64 test_bytes(RayBytes v, RayBytes w) { return _mm512_test_epi8_mask(v, w); }
 inline u64 non_zero(RayBytes v) { return _mm512_test_epi8_mask(v, v); }
 
-inline u64 test_pbit(RayBytes pbit, PieceBit bit) {
-    return test_bytes(pbit, _mm512_set1_epi8(static_cast<char>(bit)));
+template<u8 Bit>
+inline u64 test_bit(RayBytes v) {
+    return test_bytes(v, _mm512_set1_epi8(static_cast<char>(Bit)));
 }
 
-inline u64 is_black_mask(RayBytes pieces) {
-    return _mm512_test_epi8_mask(pieces, _mm512_set1_epi8(8));
+// Projects a 128-bit Bitboard into a 64-bit rayspace mask.
+inline u64 ray_bitboard_mask(__m512i squares, Bitboard bb) {
+    const u64     lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
+    const __m512i lo   = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb)));
+    const __m512i hi   = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb >> 64)));
+    return _mm512_mask_bitshuffle_epi64_mask(lt64, lo, squares)
+         | _mm512_mask_bitshuffle_epi64_mask(~lt64, hi, squares);
 }
 
     #else
@@ -335,11 +315,6 @@ inline RayBytes equal(const RayBytes& v, u8 x) {
     return {_mm256_cmpeq_epi8(v.lo, w), _mm256_cmpeq_epi8(v.hi, w)};
 }
 
-// All slots except the one holding `s`
-inline u64 slots_without(Square s, const RayBytes& squares) {
-    return ~sign_mask(equal(squares, s));
-}
-
 inline RayBytes permute_board_without(Square s, const RayBytes& squares, const BoardBytes& board) {
     const RayBytes pieces = permute_board(squares, board);
     const RayBytes gone   = equal(squares, s);
@@ -358,29 +333,24 @@ inline u64 test_bytes(const RayBytes& v, const RayBytes& w) {
 
 inline u64 non_zero(const RayBytes& v) { return ~sign_mask(equal(v, 0)); }
 
-constexpr int shift_to_sign(PieceBit bit) {
-    int n = 7;
-    for (u8 b = bit; b > 1; b >>= 1)
-        --n;
-    return n;
-}
-
-inline u64 test_pbit(const RayBytes& pbit, PieceBit bit) {
-    const int n = shift_to_sign(bit);
-    if (n == 0)
-        return sign_mask(pbit);
-    return sign_mask({_mm256_slli_epi16(pbit.lo, n), _mm256_slli_epi16(pbit.hi, n)});
-}
-
-// Piece color is bit 3 (0x08); shifting left by 4 moves it into each byte's sign bit.
-inline u64 is_black_mask(const RayBytes& pieces) {
-    return sign_mask({_mm256_slli_epi16(pieces.lo, 4), _mm256_slli_epi16(pieces.hi, 4)});
+template<u8 Bit>
+inline u64 test_bit(const RayBytes& v) {
+    static_assert(Bit && !(Bit & (Bit - 1)));
+    constexpr int n = [] {
+        int k = 7;
+        for (u8 b = Bit; b > 1; b >>= 1)
+            --k;
+        return k;
+    }();
+    if constexpr (n == 0)
+        return sign_mask(v);
+    return sign_mask({_mm256_slli_epi16(v.lo, n), _mm256_slli_epi16(v.hi, n)});
 }
 
 inline u64 ray_bitboard_mask(const RayBytes& squares, Bitboard bb) {
     u64 mask = 0;
     while (bb)
-        mask |= ~slots_without(pop_lsb(bb), squares);
+        mask |= sign_mask(equal(squares, pop_lsb(bb)));
     return mask;
 }
 
@@ -390,10 +360,6 @@ inline RayBytes rayspace_permutation_for(Square s) { return load_bytes(Permutati
 
 inline RayBytes convert_pieces_to_pbit(const RayBytes& pieces) {
     return lookup(PieceToPieceBit.data(), pieces);
-}
-
-inline u64 outgoing_keep_mask(Piece pc, const RayBytes& pieces) {
-    return sign_mask(lookup(OutgoingKeepLut[pc].data(), pieces));
 }
 
 inline u64 incoming_keep_mask(Piece pc, const RayBytes& pieces) {
@@ -417,7 +383,8 @@ inline u64 outgoing_threats(Piece           pc,
     const u64 orth1_empty = (~occupied) & ORTH1_MASK;
     const u64 base = (type_of(pc) == CANNON ? second : first) | DIAG1_MASK | (diag1_empty << 1)
                    | (orth1_empty * 0x1800ULL);
-    return OutgoingThreatsMask[pc][s] & base & occupied & outgoing_keep_mask(pc, pieces);
+    return OutgoingThreatsMask[pc][s] & base
+         & sign_mask(lookup(OutgoingKeepLut[pc].data(), pieces));
 }
 
 inline u64 incoming_threats_raw(
@@ -491,15 +458,6 @@ alignas(64) inline constexpr std::array<u8, 64> AscOrthPerm = {
 
 inline __m512i flip_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b01001110); }
 inline __m512i rot16_lanes(__m512i v) { return _mm512_shuffle_i64x2(v, v, 0b00111001); }
-
-// Projects a 128-bit Bitboard into a 64-bit rayspace mask.
-inline u64 ray_bitboard_mask(__m512i squares, Bitboard bb) {
-    const u64     lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
-    const __m512i lo   = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb)));
-    const __m512i hi   = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb >> 64)));
-    return _mm512_mask_bitshuffle_epi64_mask(lt64, lo, squares)
-         | _mm512_mask_bitshuffle_epi64_mask(~lt64, hi, squares);
-}
 
 // Packs selected orthogonal destinations in ascending Square order (bit 7 carries selection).
 inline Move* emit_orth_moves(Move* moveList, Square from, __m512i squares, u64 mask) {
