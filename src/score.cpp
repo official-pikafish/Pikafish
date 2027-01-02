@@ -19,8 +19,8 @@
 #include "score.h"
 
 #include <cassert>
-#include <cstdlib>
 #include <cmath>
+#include <cstdlib>
 
 #include "uci.h"
 

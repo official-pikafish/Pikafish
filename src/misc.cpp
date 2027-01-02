@@ -636,32 +636,27 @@ void set_console_utf8() {
 #endif
 }
 
-std::stringstream read_compressed_nnue(const std::filesystem::path& fpath) {
-    std::stringstream ss;
-
+std::stringstream read_compressed_nnue(const fs::path& fpath) {
     std::ifstream fin(fpath, std::ios::binary);
     if (!fin)
-        return ss;
-    std::vector<char> buffIn(ZSTD_DStreamInSize()), buffOut(ZSTD_DStreamOutSize());
-    auto              dctxDeleter = [&](auto* p) {
-        if (p)
-            ZSTD_freeDCtx(p);
-    };
-    std::unique_ptr<ZSTD_DCtx, decltype(dctxDeleter)> dctx = {ZSTD_createDCtx(), dctxDeleter};
+        return {};
+
+    std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx(ZSTD_createDCtx(), ZSTD_freeDCtx);
     if (!dctx)
-        return ss;
+        return {};
+
+    std::vector<char> buffIn(ZSTD_DStreamInSize()), buffOut(ZSTD_DStreamOutSize());
+    std::stringstream ss;
 
     while (fin.read(buffIn.data(), buffIn.size()) || fin.gcount() > 0)
     {
-        usize         read  = static_cast<usize>(fin.gcount());
-        ZSTD_inBuffer input = {buffIn.data(), read, 0};
+        ZSTD_inBuffer input = {buffIn.data(), usize(fin.gcount()), 0};
 
         while (input.pos < input.size)
         {
             ZSTD_outBuffer output = {buffOut.data(), buffOut.size(), 0};
-            usize const    ret    = ZSTD_decompressStream(dctx.get(), &output, &input);
-            if (ZSTD_isError(ret))
-                return ss;
+            if (ZSTD_isError(ZSTD_decompressStream(dctx.get(), &output, &input)))
+                return {};
 
             ss.write(buffOut.data(), output.pos);
         }
