@@ -22,8 +22,9 @@
 
 #include <cmath>
 #include <cstdlib>
-#include <iostream>
 #include <iomanip>
+#include <iosfwd>
+#include <iostream>
 #include <memory>
 #include <sstream>
 

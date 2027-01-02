@@ -44,59 +44,55 @@ constexpr auto PSQOffsets = [] {
     return t;
 }();
 
-// Stored as (mirror << 3 | bucket); odd buckets (1, 3, 5) are on FILE_E.
-#define M(s) ((1 << 3) | s)
+// Stored as (bucket << 1) | mirror; bit 1 is set iff the king is on FILE_E.
 constexpr u8 BaseBuckets[SQUARE_NB] = {
   // clang-format off
-  0,  0,  0,  0,  1, M(0),  0,  0,  0,
-  0,  0,  0,  2,  3, M(2),  0,  0,  0,
-  0,  0,  0,  4,  5, M(4),  0,  0,  0,
-  0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-  0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-  0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-  0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-  0,  0,  0,  4,  5, M(4),  0,  0,  0,
-  0,  0,  0,  2,  3, M(2),  0,  0,  0,
-  0,  0,  0,  0,  1, M(0),  0,  0,  0,
+  0, 0, 0, 0,  2, 1, 0, 0, 0,
+  0, 0, 0, 4,  6, 5, 0, 0, 0,
+  0, 0, 0, 8, 10, 9, 0, 0, 0,
+  0, 0, 0, 0,  0, 0, 0, 0, 0,
+  0, 0, 0, 0,  0, 0, 0, 0, 0,
+  0, 0, 0, 0,  0, 0, 0, 0, 0,
+  0, 0, 0, 0,  0, 0, 0, 0, 0,
+  0, 0, 0, 8, 10, 9, 0, 0, 0,
+  0, 0, 0, 4,  6, 5, 0, 0, 0,
+  0, 0, 0, 0,  2, 1, 0, 0, 0,
   // clang-format on
 };
-#undef M
 
 }  // namespace
 
-// Get king bucket and mirror
-std::pair<int, bool> K6H4::make_king_bucket(Color perspective, const Position& pos) {
+// Get packed king bucket and mirror orientation: (bucket << 1) | mirror
+int K6H4::make_king_bucket(Color perspective, const Position& pos) {
     const u8  b    = BaseBuckets[pos.king_square(perspective)];
     const u8  ob   = BaseBuckets[pos.king_square(~perspective)];
     const u64 us   = pos.mid_encoding(perspective);
     const u64 them = pos.mid_encoding(~perspective);
-    assert(!(b & ob & 1) || ((1ULL << 63) & us & them));
+    assert(!(b & ob & 2) || ((1ULL << 63) & us & them));
     const bool midMirror =
       (us < BalanceEncoding) | ((us == BalanceEncoding) & (them < BalanceEncoding));
-    const bool mirror = bool(b >> 3) | (bool(b & 1) & (bool(ob >> 3) | (bool(ob & 1) & midMirror)));
-    return {b & 7, mirror};
+    return b | ((b >> 1) & ((ob & 1) | ((ob >> 1) & midMirror)));
 }
 
-// Index of a feature within its block for a given king position and another piece on
+// Index of a feature within its block for a given king bucket and another piece on
 // some square
-IndexType K6H4::make_index(Color perspective, Square s, Piece pc, int bucket, bool mirror) {
-    s = (Square) K6H4::IndexMap[mirror][perspective == BLACK][s];
+IndexType K6H4::make_index(Color perspective, Square s, Piece pc, int kbucket) {
+    s = Square(K6H4::IndexMap[kbucket & 1][perspective][s]);
 
     if (perspective == BLACK)
         pc = ~pc;
 
-    return PSQOffsets[pc][s] + PS_NB * bucket;
+    return PSQOffsets[pc][s] + PS_NB * (kbucket >> 1);
 }
 
 void K6H4::list_changed_rows(Color             perspective,
-                             int               bucket,
-                             bool              mirror,
+                             int               kbucket,
                              const DiffType&   diff,
                              const WeightType* weights,
                              RowLists&         lists,
                              bool              takeBack) {
     const auto push = [&](Square s, Piece pc, bool add) {
-        lists.push(RowLists::fetched_row(weights, make_index(perspective, s, pc, bucket, mirror)),
+        lists.push(RowLists::fetched_row(weights, make_index(perspective, s, pc, kbucket)),
                    add != takeBack);
     };
 
@@ -114,7 +110,7 @@ int K6H4::block(const Position& pos, Color perspective) {
 }
 
 int K6H4::block_state(const Position& pos, Color perspective) {
-    return (block(pos, perspective) << 1) | make_king_bucket(perspective, pos).second;
+    return (block(pos, perspective) << 1) | (make_king_bucket(perspective, pos) & 1);
 }
 
 K6H4::BlockState K6H4::block_state(const Position& pos) {

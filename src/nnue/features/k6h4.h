@@ -23,7 +23,6 @@
 
 #include <array>
 #include <initializer_list>
-#include <utility>
 
 #include "../../bitboard.h"
 #include "../../misc.h"
@@ -96,12 +95,10 @@ class K6H4 {
         MultiArray<u8, 2, 2, SQUARE_NB> v{};
         for (u8 m = 0; m < 2; ++m)
             for (u8 r = 0; r < 2; ++r)
-                for (u8 s = 0; s < SQUARE_NB; ++s)
+                for (Square s = SQ_A0; s <= SQ_I9; ++s)
                 {
-                    u8 ss      = s;
-                    ss         = m ? u8(flip_file(Square(ss))) : ss;
-                    ss         = r ? u8(flip_rank(Square(ss))) : ss;
-                    v[m][r][s] = ss;
+                    Square ss  = m ? flip_file(s) : s;
+                    v[m][r][s] = u8(r ? flip_rank(ss) : ss);
                 }
         return v;
     }();
@@ -170,18 +167,20 @@ class K6H4 {
         MultiArray<u64, PIECE_NB, SQUARE_NB> encodings{};
         constexpr u8                         shifts[8][2]{{0, 0},   {44, 0},  {60, 38}, {47, 7},
                                                           {53, 21}, {50, 14}, {57, 35}, {0, 0}};
-        for (const auto& c : {WHITE, BLACK})
+        for (Color c : {WHITE, BLACK})
             for (u8 pt = ROOK; pt <= KING; ++pt)
                 for (u8 r = RANK_0; r < RANK_NB; ++r)
                     for (u8 f = FILE_A; f < FILE_NB; ++f)
                     {
-                        u64 encoding = 0;
-                        if (f != FILE_E && pt != KING)
+                        if (f == FILE_E)
+                            continue;
+                        u64 encoding = 1ULL << 63;
+                        if (pt != KING)
                         {
                             u8 r_                = c == WHITE ? r : RANK_9 - r;
                             u8 f_                = f < FILE_E ? f : FILE_I - f;
                             const auto& [s1, s2] = shifts[pt];
-                            u64 square           = u64(File::FILE_D - f_) * 10 + u64(r_);
+                            u64 square           = u64(FILE_D - f_) * 10 + u64(r_);
                             if (pt == ADVISOR)
                                 square = r_ / 2;
                             else if (pt == BISHOP)
@@ -191,11 +190,8 @@ class K6H4 {
                             encoding = (1ULL << s1) | (square << s2);
                             encoding = f < FILE_E ? encoding : u64(-i64(encoding));
                         }
-                        else if (f != FILE_E && pt == KING)
-                            encoding = 1ULL << 63;
-                        u8 p             = static_cast<u8>(make_piece(c, PieceType(pt)));
-                        u8 sq            = static_cast<u8>(make_square(File(f), Rank(r)));
-                        encodings[p][sq] = encoding;
+                        encodings[make_piece(c, PieceType(pt))][make_square(File(f), Rank(r))] =
+                          encoding;
                     }
         return encodings;
     }();
@@ -206,17 +202,16 @@ class K6H4 {
     static constexpr IndexType MaxActiveDimensions = 32;
     using DiffType                                 = DirtyPiece;
 
-    // Get king bucket and mirror
-    static std::pair<int, bool> make_king_bucket(Color perspective, const Position& pos);
+    // Get packed king bucket and mirror orientation: (bucket << 1) | mirror
+    static int make_king_bucket(Color perspective, const Position& pos);
 
-    // Index of a feature within its block for a given king position and another piece
+    // Index of a feature within its block for a given king bucket and another piece
     // on some square
-    static IndexType make_index(Color perspective, Square s, Piece pc, int bucket, bool mirror);
+    static IndexType make_index(Color perspective, Square s, Piece pc, int kbucket);
 
     // List the rows of recently changed features, the other way round if the last move is taken back
     static void list_changed_rows(Color             perspective,
-                                  int               bucket,
-                                  bool              mirror,
+                                  int               kbucket,
                                   const DiffType&   diff,
                                   const WeightType* weights,
                                   RowLists&         lists,

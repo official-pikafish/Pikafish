@@ -18,7 +18,6 @@
 
 #include "network.h"
 
-#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -76,30 +75,23 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
 int Network::layer_stack(const Position& pos) const {
     static constexpr auto LayerStackBuckets = [] {
         MultiArray<u8, 3, 3, 5, 5> v{};
-        for (u8 us_rook = 0; us_rook <= 2; ++us_rook)
-            for (u8 opp_rook = 0; opp_rook <= 2; ++opp_rook)
-                for (u8 us_knight_cannon = 0; us_knight_cannon <= 4; ++us_knight_cannon)
-                    for (u8 opp_knight_cannon = 0; opp_knight_cannon <= 4; ++opp_knight_cannon)
-                        v[us_rook][opp_rook][us_knight_cannon][opp_knight_cannon] = [&] {
-                            if (us_rook == opp_rook)
-                                return us_rook * 8 + int(us_knight_cannon == opp_knight_cannon) * 4
-                                     + std::min((us_knight_cannon + opp_knight_cannon) / 2, 3);
-                            else if (us_rook == 2 && opp_rook == 1)
-                                return 24 + int(us_knight_cannon + opp_knight_cannon >= 4);
-                            else if (us_rook == 1 && opp_rook == 2)
-                                return 26 + int(us_knight_cannon + opp_knight_cannon >= 4);
-                            else if (us_rook > 0 && opp_rook == 0)
-                                return 28 + int(us_knight_cannon + opp_knight_cannon >= 4);
-                            else  // us_rook == 0 && opp_rook > 0
-                                return 30 + int(us_knight_cannon + opp_knight_cannon >= 4);
-                        }();
+        for (u8 usR = 0; usR <= 2; ++usR)
+            for (u8 oppR = 0; oppR <= 2; ++oppR)
+                for (u8 usNC = 0; usNC <= 4; ++usNC)
+                    for (u8 oppNC = 0; oppNC <= 4; ++oppNC)
+                    {
+                        const int sum = usNC + oppNC;
+                        v[usR][oppR][usNC][oppNC] =
+                          usR == oppR ? usR * 8 + (usNC == oppNC) * 4 + (sum < 6 ? sum / 2 : 3)
+                                      : 24 + (!usR || !oppR) * 4 + (usR < oppR) * 2 + (sum >= 4);
+                    }
         return v;
     }();
 
-    Color     us     = pos.side_to_move();
-    const int bucket = LayerStackBuckets[pos.count<ROOK>(us)][pos.count<ROOK>(~us)]
-                                        [pos.count<KNIGHT>(us) + pos.count<CANNON>(us)]
-                                        [pos.count<KNIGHT>(~us) + pos.count<CANNON>(~us)];
+    const Color stm    = pos.side_to_move();
+    const int   bucket = LayerStackBuckets[pos.count<ROOK>(stm)][pos.count<ROOK>(~stm)]
+                                          [pos.count<KNIGHT>(stm) + pos.count<CANNON>(stm)]
+                                          [pos.count<KNIGHT>(~stm) + pos.count<CANNON>(~stm)];
     return layerStackIndex[bucket];
 }
 

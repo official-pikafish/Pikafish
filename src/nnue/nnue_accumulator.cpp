@@ -42,15 +42,13 @@ namespace {
 template<bool Forward>
 void update_accumulator_incremental(Color                     perspective,
                                     const FeatureTransformer& featureTransformer,
-                                    const int                 bucket,
-                                    const bool                mirror,
+                                    const int                 kbucket,
                                     int                       psqBlock,
                                     AccumulatorState&         target_state,
                                     const AccumulatorState&   computed);
 
 void update_accumulator_incremental_both(const FeatureTransformer& featureTransformer,
-                                         const int (&bucket)[COLOR_NB],
-                                         const bool (&mirror)[COLOR_NB],
+                                         const int (&kbucket)[COLOR_NB],
                                          const int (&psqBlock)[COLOR_NB],
                                          AccumulatorState&       target_state,
                                          const AccumulatorState& computed);
@@ -60,6 +58,7 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                       const Position&           pos,
                                       AccumulatorState&         accumulatorState,
                                       AccumulatorCaches&        cache);
+
 }
 
 const AccumulatorState& AccumulatorStack::latest() const noexcept { return accumulators[size - 1]; }
@@ -156,12 +155,12 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
     assert(begin < accumulators.size());
     assert(accumulators[begin].computed(perspective));
 
-    auto [bucket, mirror] = PSQFeatureSet::make_king_bucket(perspective, pos);
-    const int psqBlock    = PSQFeatureSet::block(pos, perspective);
+    const int kbucket  = PSQFeatureSet::make_king_bucket(perspective, pos);
+    const int psqBlock = PSQFeatureSet::block(pos, perspective);
 
     for (usize next = begin + 1; next < size; next++)
-        update_accumulator_incremental<true>(perspective, featureTransformer, bucket, mirror,
-                                             psqBlock, accumulators[next], accumulators[next - 1]);
+        update_accumulator_incremental<true>(perspective, featureTransformer, kbucket, psqBlock,
+                                             accumulators[next], accumulators[next - 1]);
 
     assert(latest().computed(perspective));
 }
@@ -175,12 +174,12 @@ void AccumulatorStack::backward_update_incremental(Color                     per
     assert(end < size);
     assert(latest().computed(perspective));
 
-    auto [bucket, mirror] = PSQFeatureSet::make_king_bucket(perspective, pos);
-    const int psqBlock    = PSQFeatureSet::block(pos, perspective);
+    const int kbucket  = PSQFeatureSet::make_king_bucket(perspective, pos);
+    const int psqBlock = PSQFeatureSet::block(pos, perspective);
 
     for (i64 next = i64(size) - 2; next >= i64(end); next--)
-        update_accumulator_incremental<false>(perspective, featureTransformer, bucket, mirror,
-                                              psqBlock, accumulators[next], accumulators[next + 1]);
+        update_accumulator_incremental<false>(perspective, featureTransformer, kbucket, psqBlock,
+                                              accumulators[next], accumulators[next + 1]);
 
     assert(accumulators[end].computed(perspective));
 }
@@ -195,26 +194,24 @@ void AccumulatorStack::forward_update_incremental_both(const Position&          
     assert(accumulators[white_begin].computed(WHITE));
     assert(accumulators[black_begin].computed(BLACK));
 
-    auto [white_bucket, white_mirror] = PSQFeatureSet::make_king_bucket(WHITE, pos);
-    auto [black_bucket, black_mirror] = PSQFeatureSet::make_king_bucket(BLACK, pos);
-    const int   bucket[COLOR_NB]      = {white_bucket, black_bucket};
-    const bool  mirror[COLOR_NB]      = {white_mirror, black_mirror};
-    const int   psqBlock[COLOR_NB]    = {PSQFeatureSet::block(pos, WHITE),
-                                         PSQFeatureSet::block(pos, BLACK)};
-    const usize shared_begin          = std::max(white_begin, black_begin);
+    const int   kbucket[COLOR_NB]  = {PSQFeatureSet::make_king_bucket(WHITE, pos),
+                                      PSQFeatureSet::make_king_bucket(BLACK, pos)};
+    const int   psqBlock[COLOR_NB] = {PSQFeatureSet::block(pos, WHITE),
+                                      PSQFeatureSet::block(pos, BLACK)};
+    const usize shared_begin       = std::max(white_begin, black_begin);
 
     // Catch up the lagging perspective, then traverse the common suffix once.
     for (usize next = white_begin + 1; next <= shared_begin; ++next)
-        update_accumulator_incremental<true>(WHITE, featureTransformer, bucket[WHITE],
-                                             mirror[WHITE], psqBlock[WHITE], accumulators[next],
+        update_accumulator_incremental<true>(WHITE, featureTransformer, kbucket[WHITE],
+                                             psqBlock[WHITE], accumulators[next],
                                              accumulators[next - 1]);
     for (usize next = black_begin + 1; next <= shared_begin; ++next)
-        update_accumulator_incremental<true>(BLACK, featureTransformer, bucket[BLACK],
-                                             mirror[BLACK], psqBlock[BLACK], accumulators[next],
+        update_accumulator_incremental<true>(BLACK, featureTransformer, kbucket[BLACK],
+                                             psqBlock[BLACK], accumulators[next],
                                              accumulators[next - 1]);
 
     for (usize next = shared_begin + 1; next < size; ++next)
-        update_accumulator_incremental_both(featureTransformer, bucket, mirror, psqBlock,
+        update_accumulator_incremental_both(featureTransformer, kbucket, psqBlock,
                                             accumulators[next], accumulators[next - 1]);
 
     assert(latest().computed(WHITE));
@@ -387,6 +384,7 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
         #endif
     return acc;
 }
+
     #endif
 
 #endif
@@ -516,8 +514,7 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
 template<bool Forward>
 void update_accumulator_incremental(Color                     perspective,
                                     const FeatureTransformer& featureTransformer,
-                                    const int                 bucket,
-                                    const bool                mirror,
+                                    const int                 kbucket,
                                     int                       psqBlock,
                                     AccumulatorState&         target_state,
                                     const AccumulatorState&   computed) {
@@ -530,9 +527,9 @@ void update_accumulator_incremental(Color                     perspective,
     const auto*    thrWeights = featureTransformer.threatWeights.data();
 
     RowLists lists;
-    PSQFeatureSet::list_changed_rows(perspective, bucket, mirror, dirties.dirtyPiece, psqWeights,
-                                     lists, !Forward);
-    ThreatFeatureSet::list_changed_rows(perspective, mirror, dirties.dirtyThreats, thrWeights,
+    PSQFeatureSet::list_changed_rows(perspective, kbucket, dirties.dirtyPiece, psqWeights, lists,
+                                     !Forward);
+    ThreatFeatureSet::list_changed_rows(perspective, kbucket & 1, dirties.dirtyThreats, thrWeights,
                                         lists, !Forward);
 
     update_accumulator(computed.accumulation[perspective].data(),
@@ -544,8 +541,7 @@ void update_accumulator_incremental(Color                     perspective,
 // First the side of the player who moved: most of the threats that change are those of their own
 // pieces, and the first row of a block is the one for the side of the attacker
 void update_accumulator_incremental_both(const FeatureTransformer& featureTransformer,
-                                         const int (&bucket)[COLOR_NB],
-                                         const bool (&mirror)[COLOR_NB],
+                                         const int (&kbucket)[COLOR_NB],
                                          const int (&psqBlock)[COLOR_NB],
                                          AccumulatorState&       target_state,
                                          const AccumulatorState& computed) {
@@ -564,12 +560,12 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     // RowLists::turn() works on the addresses
     assert(reinterpret_cast<std::uintptr_t>(thrWeights) % (4 * RowLists::RowSize) == 0);
 
-    ThreatFeatureSet::list_changed_rows(first, mirror[first], target_state.dirtyThreats, thrWeights,
-                                        lists, false);
+    ThreatFeatureSet::list_changed_rows(first, kbucket[first] & 1, target_state.dirtyThreats,
+                                        thrWeights, lists, false);
 
     const auto removed = lists.removed, added = lists.added;
     const auto update = [&](Color c) {
-        PSQFeatureSet::list_changed_rows(c, bucket[c], mirror[c], target_state.dirtyPiece,
+        PSQFeatureSet::list_changed_rows(c, kbucket[c], target_state.dirtyPiece,
                                          featureTransformer.psq_weights(psqBlock[c]), lists, false);
         update_accumulator(computed.accumulation[c].data(), target_state.accumulation[c].data(),
                            lists);
@@ -581,7 +577,7 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     // The same threats as the other side sees them, and its own rows of the pieces
     lists.removed = removed;
     lists.added   = added;
-    lists.turn(mirror[WHITE] == mirror[BLACK]);
+    lists.turn((kbucket[WHITE] & 1) == (kbucket[BLACK] & 1));
     update(second);
 }
 
@@ -702,8 +698,7 @@ Bitboard get_changed_pieces(const std::array<Piece, 96>&  oldPieces,
 // Brings an entry of the cache up to date with a board
 void update_cache_entry(AccumulatorCaches::Entry&     entry,
                         Color                         perspective,
-                        int                           bucket,
-                        bool                          mirror,
+                        int                           kbucket,
                         const std::array<Piece, 128>& pieces,
                         Bitboard                      pieceBB,
                         const WeightType*             weights) {
@@ -716,7 +711,7 @@ void update_cache_entry(AccumulatorCaches::Entry&     entry,
     RowLists       lists;
 
     const auto push = [&](Square sq, Piece pc, bool add) {
-        const auto index = PSQFeatureSet::make_index(perspective, sq, pc, bucket, mirror);
+        const auto index = PSQFeatureSet::make_index(perspective, sq, pc, kbucket);
         lists.push(RowLists::fetched_row(weights, index), add);
     };
 
@@ -746,12 +741,12 @@ void update_accumulator_refresh_cache(Color                     perspective,
                                       AccumulatorState&         accumulator,
                                       AccumulatorCaches&        cache) {
 
-    const int psqBlock     = PSQFeatureSet::block(pos, perspective);
-    auto [bucket, mirror]  = PSQFeatureSet::make_king_bucket(perspective, pos);
-    auto&       entry      = cache[psqBlock][bucket * 2 + mirror][perspective];
+    const int   psqBlock   = PSQFeatureSet::block(pos, perspective);
+    const int   kbucket    = PSQFeatureSet::make_king_bucket(perspective, pos);
+    auto&       entry      = cache[psqBlock][kbucket][perspective];
     const auto* thrWeights = featureTransformer.threatWeights.data();
 
-    update_cache_entry(entry, perspective, bucket, mirror, pos.piece_array(), pos.pieces(),
+    update_cache_entry(entry, perspective, kbucket, pos.piece_array(), pos.pieces(),
                        featureTransformer.psq_weights(psqBlock));
 
     RowLists lists;

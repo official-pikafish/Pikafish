@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <initializer_list>
 #include <vector>
 
 #include "../../attacks.h"
@@ -228,8 +229,7 @@ void FullThreats::list_active_rows(Color                   perspective,
                                    const Position&         pos,
                                    const ThreatWeightType* weights,
                                    RowLists&               lists) {
-    const bool mirror = K6H4::make_king_bucket(perspective, pos).second;
-    const u32  flip   = threat_view(perspective, mirror);
+    const u32 flip = threat_view(perspective, K6H4::make_king_bucket(perspective, pos) & 1);
 
 #ifdef USE_AVX512ICL
     const Bitboard occupied = pos.pieces();
